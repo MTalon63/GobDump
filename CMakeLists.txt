@@ -269,6 +269,7 @@ set(GOBDUMP_VERSION_TYPE "alpha")
 include(cmake/version.cmake)
 
 
+
 # Used for error messages
 string(LENGTH "${CMAKE_SOURCE_DIR}/" SOURCE_PATH_SIZE)
 add_compile_definitions(SOURCE_PATH_SIZE=${SOURCE_PATH_SIZE})
