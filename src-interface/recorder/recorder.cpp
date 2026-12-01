@@ -10,6 +10,7 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_stdlib.h"
 #include "logger.h"
+#include <algorithm>
 #include <math.h>
 
 #include "main_ui.h"
@@ -21,6 +22,8 @@
 
 namespace satdump
 {
+    std::atomic<bool> refresh_sdr_sources_requested{false};
+
     RecorderApplication::RecorderApplication(nlohmann::json cli_set) : handlers::Handler(), pipeline_selector(true)
     {
         automated_live_output_dir = satdump_cfg.main_cfg["satdump_directories"]["live_processing_autogen"]["value"].get<bool>();
@@ -88,18 +91,28 @@ namespace satdump
             }
         }
 
-        // If no source has been opened yet, open the first possible one
-        for (int i = 0; sdr_select_id == -1 && i < (int)sources.size(); i++)
+        // If no source has been opened yet, open the first possible one. Synthetic manual entries
+        // (PlutoSDR IP / RTL-TCP / ...) are skipped, and a real detected device is preferred over the
+        // File Source; the File Source is only used as a last resort (pass 1). A previously saved
+        // last-used source -- including the File Source -- is honoured above and never reaches here.
+        for (int pass = 0; pass < 2 && sdr_select_id == -1; pass++)
         {
-            try
+            for (int i = 0; sdr_select_id == -1 && i < (int)sources.size(); i++)
             {
-                source_ptr = dsp::getSourceFromDescriptor(sources[i]);
-                source_ptr->open();
-                sdr_select_id = i;
-            }
-            catch (std::runtime_error &e)
-            {
-                logger->error(e.what());
+                if (!sources[i].auto_select_ok)
+                    continue;
+                if (pass == 0 && sources[i].source_type == "file")
+                    continue; // prefer a real device; fall back to the File Source only if nothing else opens
+                try
+                {
+                    source_ptr = dsp::getSourceFromDescriptor(sources[i]);
+                    source_ptr->open();
+                    sdr_select_id = i;
+                }
+                catch (std::runtime_error &e)
+                {
+                    logger->error(e.what());
+                }
             }
         }
 
@@ -194,8 +207,7 @@ namespace satdump
                 start_processing();
             }));
         event_handler_ids.push_back(eventBus->register_handler<RecorderStopProcessingEvent>([this](const RecorderStopProcessingEvent &) { stop_processing(); }));
-        event_handler_ids.push_back(eventBus->register_handler<events::RDASFillerEvent>(
-            [this](const events::RDASFillerEvent &evt) { rdas_filler_detected.store(evt.filler); }));
+        event_handler_ids.push_back(eventBus->register_handler<events::RDASFillerEvent>([this](const events::RDASFillerEvent &evt) { rdas_filler_detected.store(evt.filler); }));
 
         event_handler_ids.push_back(eventBus->register_handler<RecorderSetFFTSettingsEvent>(
             [this](const RecorderSetFFTSettingsEvent &evt)
@@ -299,7 +311,9 @@ namespace satdump
                 try_load_sdr_settings();
             }
             ImGui::SameLine();
-            if (ImGui::Button(u8" \uead2 "))
+            // Refresh on button press, or when the Android USB-permission callback flagged it (the
+            // one-shot flag is cleared here via exchange, so it triggers exactly once).
+            if (ImGui::Button(u8" \uead2 ") || (!assume_started && refresh_sdr_sources_requested.exchange(false)))
             {
                 sources = dsp::getAllAvailableSources();
 
@@ -310,9 +324,20 @@ namespace satdump
                     sdr_select_string += src.name + '\0';
                 }
 
+                // Re-select the SDR last used so a hot-plug refresh keeps the user's device.
+                auto dcfg = db->get_user_json("recorder_sdr_settings");
+                if (dcfg.contains("last_used_sdr"))
+                {
+                    std::string last_used_sdr = dcfg["last_used_sdr"].get<std::string>();
+                    for (int i = 0; i < (int)sources.size(); i++)
+                        if (sources[i].name == last_used_sdr)
+                            sdr_select_id = i;
+                }
+
                 while (sdr_select_id >= (int)sources.size())
                     sdr_select_id--;
 
+                source_ptr.reset();
                 source_ptr = getSourceFromDescriptor(sources[sdr_select_id]);
                 source_ptr->open();
                 set_frequency(frequency_hz);
@@ -753,32 +778,49 @@ namespace satdump
         {
             ImGui::BeginChild("RecorderFFT", {right_width, wf_size}, false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             {
-                // Fix for "could not allocate waterfall memory"
-                if (waterfall_ratio > 0.9)
-                    waterfall_ratio = 0.9;
+                waterfall_ratio = std::clamp(waterfall_ratio, 0.15f, 0.85f);
 
-                float fft_height = wf_size * (show_waterfall ? waterfall_ratio : 1.0);
-                float wf_height = wf_size * (1 - waterfall_ratio) + 15 * ui_scale;
+                float wf_height = std::max(1.0f, wf_size * (1.0f - waterfall_ratio) + 15 * ui_scale);
                 float wfft_widht = right_width - 9 * ui_scale;
 #ifdef __ANDROID__
                 int offset = 8;
 #else
                 int offset = 30;
 #endif
-                // ImGui::SetNextWindowSizeConstraints(ImVec2((right_width + offset * ui_scale), 50), ImVec2((right_width + offset * ui_scale), wf_size));
-                //                   ImGui::SetNextWindowSize(ImVec2((right_width + offset * ui_scale), show_waterfall ? waterfall_ratio * wf_size : wf_size));
-                ImGui::SetCursorScreenPos(ImVec2(left_width + 8, 25 * ui_scale));
-                if (ImGui::BeginChild("#fft", ImVec2((right_width + offset * ui_scale), (show_waterfall ? waterfall_ratio * wf_size : wf_size)), ImGuiChildFlags_ResizeY, //
+                // Keep #fft and waterfall horizontally aligned across all ui_scale factors
+                float target_fft_win_h = show_waterfall ? waterfall_ratio * wf_size : wf_size;
+                // Refit when the panel height changes (resize/orientation), and when Show Waterfall
+                // toggles. Keying off the toggle rather than target_fft_win_h matters: during a
+                // ResizeY drag the ratio changes every frame, so comparing heights would call
+                // SetNextWindowSize continuously and cut the drag short (seen on Android touch).
+                if (std::abs(wf_size - last_wf_size) > 1.0f || show_waterfall != last_show_waterfall)
+                {
+                    // Update ImGui's cached ResizeY window height when orientation or panel height changes
+                    ImGui::SetNextWindowSize(ImVec2(right_width + offset * ui_scale, target_fft_win_h));
+                    last_wf_size = wf_size;
+                    last_show_waterfall = show_waterfall;
+                }
+                // Stop the ResizeY drag at the same ratio the plot and waterfall are laid out with.
+                // Without this the child keeps growing past the clamp while the plot stays at 85%,
+                // leaving a gap between the two.
+                if (show_waterfall)
+                    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0.15f * wf_size), ImVec2(FLT_MAX, 0.85f * wf_size));
+                ImGui::SetCursorScreenPos(ImVec2(left_width + 8 * ui_scale, 25 * ui_scale));
+                if (ImGui::BeginChild("#fft", ImVec2((right_width + offset * ui_scale), target_fft_win_h), ImGuiChildFlags_ResizeY,
                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_NoScrollbar |
                                           ImGuiWindowFlags_NoScrollWithMouse))
                 {
-                    fft_plot->draw({float(wfft_widht), fft_height});
-                    if (show_waterfall) // && ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-                        waterfall_ratio = ImGui::GetWindowHeight() / wf_size;
+                    float fft_plot_x = ImGui::GetCursorScreenPos().x;
+                    // Fill whatever height the child actually has, rather than recomputing it from
+                    // waterfall_ratio: if the two ever disagree the plot would leave a gap.
+                    float fft_draw_h = std::max(1.0f, ImGui::GetContentRegionAvail().y);
+                    fft_plot->draw({float(wfft_widht), fft_draw_h});
+                    if (show_waterfall && ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+                        waterfall_ratio = std::clamp(ImGui::GetWindowHeight() / wf_size, 0.15f, 0.85f);
                     if (ImGui::IsWindowHovered())
                     {
                         ImVec2 mouse_pos = ImGui::GetMousePos();
-                        float ratio = (mouse_pos.x - left_width - 16 * ui_scale) / (right_width - 9 * ui_scale) - 0.5;
+                        float ratio = (mouse_pos.x - fft_plot_x) / float(wfft_widht) - 0.5f;
                         ImGui::SetTooltip(
                             "%s",
                             ((ratio >= 0 ? "" : "- ") + format_notated(abs(ratio) * get_samplerate(), "Hz\n") + format_notated(source_ptr->get_frequency() + ratio * get_samplerate(), "Hz")).c_str());
