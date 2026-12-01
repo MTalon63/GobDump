@@ -34,8 +34,8 @@ windows/deps
 live_output/*
 /pipelines.json
 *.ziq
-
 *.cs8
-
 imgui.ini
 plugins/external
+cadus/*
+*.cadu

@@ -250,7 +250,10 @@ namespace satdump
                                                               // rgb_presets[select_rgb_presets].first);
             if (product->has_product_timestamp())
                 timevalue = product->get_product_timestamp();
+            std::tm tm_fallback{};
             std::tm *timeReadable = gmtime(&timevalue);
+            if (timeReadable == nullptr) // gmtime fails on an out-of-range time_t
+                timeReadable = &tm_fallback;
 
             std::string instrument_name_upper, product_source_upper, product_name_upper, product_name_abbr;
             instrument_name_upper.resize(product->instrument_name.size());
