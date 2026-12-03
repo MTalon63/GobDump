@@ -157,7 +157,19 @@ void PlutoSDRSource::set_frequency(uint64_t frequency)
 // Parse a millidegree-Celsius attribute value. Rejects empty/garbage text and implausible
 // readings rather than displaying a bogus 0.0 C, since a wedged attribute read can hand back an
 // empty string without reporting an error.
-static bool parse_millidegrees(const char *text, float &out_celsius)
+// The AD936x die sensor is a single 8-bit code (register 0x00E) at 1.140 codes/C, i.e. just 0.877 C
+// per LSB. The ADI Linux driver reads it as a *signed* byte and converts code*1e6/1140 to
+// millidegrees, so the whole representable span is only -112.3..+111.4 C and a quantisation step is
+// +/-0.44 C. It is also uncalibrated: UHD reads the same register as unsigned and subtracts a -30 C
+// one-point offset, so an absolute Pluto reading can be several degrees off. Treat it as a trend,
+// not a thermometer.
+static constexpr double AD936X_TEMP_MIN_C = -112.3;
+static constexpr double AD936X_TEMP_MAX_C = 111.4;
+// Code 0 is 0 C. Below that the byte must either wrap (negative reading) or saturate (reads 0) and
+// the part does not document which, so anything within one LSB of zero is ambiguous, not just cold.
+static constexpr double AD936X_TEMP_FLOOR_C = 1.0;
+
+static bool parse_millidegrees(const char *text, float &out_celsius, bool &near_floor)
 {
     if (!text || !*text)
         return false;
@@ -166,13 +178,23 @@ static bool parse_millidegrees(const char *text, float &out_celsius)
     double v = strtod(text, &end);
     if (end == text || !std::isfinite(v))
         return false;
-    if (v < -200000.0 || v > 200000.0) // -200..200 C, far outside any sane die temperature
+
+    double c = v / 1000.0;
+    if (c < AD936X_TEMP_MIN_C || c > AD936X_TEMP_MAX_C) // outside what an 8-bit code can encode
         return false;
 
-    out_celsius = (float)(v / 1000.0);
+    near_floor = std::fabs(c) <= AD936X_TEMP_FLOOR_C;
+    out_celsius = (float)c;
     return true;
 }
 
+// The AD936x reports its die temperature as one 8-bit code (0.877 C per LSB). On two different
+// boards here - an AD9364 based PlutoSDR and an AD9361 based LibreSDR - a lone sample now and then
+// comes back 40-80 C away from the true value: measured at idle, -45.6 C against a 36.8 C median,
+// and +81.6 C against 36.0 C. That is what users see as a momentary -40 or -90 C readout. A die
+// cannot move 80 C in a second, and the bad samples are single reads (rarely two in a row), so a
+// median over the last five readings removes them while still following a real warm-up within a
+// couple of seconds. Caller must hold TempState::mutex.
 // Reads both die temperatures. A channel that is simply absent is not a failure - firmware may not
 // expose it - but a channel that exists and will not read means the link is gone.
 static void read_temp_values(iio_context *ctx, iio_device *phy, bool &has_ad, float &ad,
@@ -189,8 +211,22 @@ static void read_temp_values(iio_context *ctx, iio_device *phy, bool &has_ad, fl
         iio_channel *temp_ch = iio_device_find_channel(phy, "temp0", false);
         if (temp_ch)
         {
-            if (iio_channel_attr_read(temp_ch, "input", buf, sizeof(buf)) > 0 && parse_millidegrees(buf, ad))
+            bool near_floor = false;
+            if (iio_channel_attr_read(temp_ch, "input", buf, sizeof(buf)) > 0 && parse_millidegrees(buf, ad, near_floor))
+            {
                 has_ad = true;
+
+                // One-shot note. Inside the sensor's least-significant code it cannot distinguish a
+                // genuinely cold die from a saturated (0 C) one, so say so instead of letting the
+                // number pass as a measurement.
+                static bool logged_floor = false;
+                if (near_floor && !logged_floor)
+                {
+                    logger->warn("AD936x die sensor reads %.2f C, within one code of its 0 C floor; "
+                                 "treat this as a bound, not a temperature", ad);
+                    logged_floor = true;
+                }
+            }
             else
                 failed = true;
         }
@@ -325,8 +361,16 @@ void PlutoSDRSource::start_temp_worker()
 
                         {
                             std::lock_guard<std::mutex> lk(st->mutex);
-                            st->has_ad = has_ad;
-                            st->ad = ad;
+                            if (has_ad)
+                            {
+                                bool ad_ok = false;
+                                float ad_filtered = st->filter_ad(ad, ad_ok);
+                                st->has_ad = ad_ok;
+                                if (ad_ok)
+                                    st->ad = ad_filtered;
+                            }
+                            else
+                                st->has_ad = false;
                             st->has_zy = has_zy;
                             st->zy = zy;
                             if (read_ident && !hw.empty())

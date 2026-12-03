@@ -249,6 +249,66 @@ public:
         iio_device *phy = nullptr;
         bool has_ad = false, has_zy = false;
         float ad = 0, zy = 0;
+        // Recent AD936x readings, for the spike filter in plutosdr_sdr.cpp (ring buffer, oldest at
+        // ad_hist_pos).
+        float ad_hist[5] = {0};
+        int ad_hist_n = 0, ad_hist_pos = 0;
+        float ad_out = 0;           // last value we published to the UI
+        bool ad_out_valid = false;
+        float ad_raw_prev = 0;      // previous raw sample, before anything is published
+        bool ad_raw_seen = false;
+
+        // The AD936x occasionally latches a byte from an incomplete conversion, which reads 40-80 C
+        // off for about a second (measured on an AD9364 and an AD9361 here, both directions). The
+        // driver never starts or waits for a conversion, so the value cannot be trusted blindly:
+        // hold the previous reading when a sample is nowhere near the median of the last five,
+        // otherwise pass it through so a genuine warm-up is not delayed. Caller holds `mutex`.
+        float filter_ad(float x, bool &ok)
+        {
+            ad_hist[ad_hist_pos] = x;
+            ad_hist_pos = (ad_hist_pos + 1) % 5;
+            if (ad_hist_n < 5)
+                ad_hist_n++;
+
+            float tmp[5];
+            for (int i = 0; i < ad_hist_n; i++)
+                tmp[i] = ad_hist[i];
+            for (int i = 1; i < ad_hist_n; i++) // 5 elements: insertion sort beats std::sort here
+                for (int j = i; j > 0 && tmp[j] < tmp[j - 1]; j--)
+                {
+                    float t = tmp[j];
+                    tmp[j] = tmp[j - 1];
+                    tmp[j - 1] = t;
+                }
+
+            // Until a few samples are in, the "median" is meaningless (for two values it is just
+            // the larger one), so do not trust a lone reading at connect time: publish only once two
+            // consecutive samples agree. Costs about a second before the temperature appears, and
+            // in exchange a bad first conversion never reaches the UI.
+            if (!ad_out_valid)
+            {
+                if (ad_raw_seen && fabsf(x - ad_raw_prev) <= 15.0f)
+                {
+                    ad_out = x;
+                    ad_out_valid = true;
+                }
+                ad_raw_prev = x;
+                ad_raw_seen = true;
+                ok = ad_out_valid;
+                return ad_out;
+            }
+
+            float med = tmp[ad_hist_n / 2];
+            if (fabsf(x - med) > 15.0f)
+            {
+                ok = true; // a bad conversion: keep showing the last sane value
+                return ad_out;
+            }
+
+            ad_out = x;
+            ok = true;
+            return x;
+        }
         bool identity_done = false;
         bool read_error_logged = false; // log the link going away once, not once per second
         std::string hw_model, fw_version, ad_model, fpga_model;
@@ -260,6 +320,7 @@ public:
 
     void start_temp_worker();
     void stop_temp_worker();
+
 
     static std::string getID() { return "plutosdr"; }
     static std::shared_ptr<dsp::DSPSampleSource> getInstance(dsp::SourceDescriptor source) { return std::make_shared<PlutoSDRSource>(source); }
