@@ -39,8 +39,11 @@ namespace satdump
 
             // Compute FFT settings. One line is produced per rbuffer_rate input samples and
             // uses only the leading rbuffer_size of them.
-            rbuffer_rate = (samplerate / rate);
-            rbuffer_size = std::min<int>(rbuffer_rate, fft_size);
+            // A rate above the sample rate makes this 0, which left work() spinning forever in its
+            // decimation loop (take = 0, no samples consumed, the line never completes). Clamp to one
+            // sample per line - absurd, but bounded, and the trace line below shows it.
+            rbuffer_rate = std::max<int>(1, (int)(samplerate / (uint64_t)rate));
+            rbuffer_size = std::max<int>(1, std::min<int>(rbuffer_rate, fft_size));
             line_pos = 0;
             line_fill = 0;
             logger->trace("FFT Rate %d, Samplerate %d, Final Size %d, Skip %d", rbuffer_rate, samplerate, rbuffer_size, rbuffer_rate - rbuffer_size);

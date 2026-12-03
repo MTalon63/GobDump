@@ -162,6 +162,14 @@ namespace satdump
         if (!cfg.is_null())
             deserialize_config(cfg);
 
+        // Keep the combo in step with the block's actual size. With no saved config these two used
+        // to disagree (the combo showed 524288 while fft_size was 8192), and since the rate handler
+        // re-derives fft_size from the combo, the first rate edit silently applied the largest and
+        // most expensive size without the user ever selecting it.
+        for (int i = 0; i < (int)fft_sizes_lut.size(); i++)
+            if (fft_sizes_lut[i] == fft_size)
+                selected_fft_size = i;
+
         file_sink->set_output_sample_type(baseband_format);
         fft_plot->set_size(fft_size);
         waterfall_plot->set_size(fft_size);
@@ -401,17 +409,28 @@ namespace satdump
 
         if (ImGui::CollapsingHeader(_("FFT"), tracking_started_cli ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen))
         {
-            if (ImGui::Combo(_("FFT Size"), &selected_fft_size,
-                             "524288\0"
-                             "262144\0"
-                             "131072\0"
-                             "65536\0"
-                             "32768\0"
-                             "16384\0"
-                             "8192\0"
-                             "4096\0"
-                             "2048\0"
-                             "1024\0"))
+            // An FFT larger than the per-line window is pure zero padding: beyond rbuffer_rate the
+            // input buffer is never written, so FFTW transforms zeros. It costs proportionally more
+            // CPU for no extra resolution, and picking it by accident is what makes a 30 fps / 7.5 MSPS
+            // setup stutter. So show the cost in the list itself, before it can be selected.
+            const uint64_t cur_samplerate = get_samplerate();
+            const int cur_window = (cur_samplerate > 0 && fft_rate > 0) ? (int)(cur_samplerate / fft_rate) : 0;
+
+            std::string fft_size_items;
+            for (int s : fft_sizes_lut)
+            {
+                char entry[64];
+                // 15% headroom: at 7.5 MSPS / 30 fps the window is 250000, so 262144 is only 5%
+                // padded and labelling it "x1.0" would be noise, while 524288 (x2.1) is not.
+                if (cur_window > 0 && (double)s / cur_window >= 1.15)
+                    snprintf(entry, sizeof(entry), "%d  (padded x%.1f)", s, (double)s / cur_window);
+                else
+                    snprintf(entry, sizeof(entry), "%d", s);
+                fft_size_items += entry;
+                fft_size_items += '\0';
+            }
+
+            if (ImGui::Combo(_("FFT Size"), &selected_fft_size, fft_size_items.c_str()))
             {
                 fft_size = fft_sizes_lut[selected_fft_size];
 
@@ -421,18 +440,20 @@ namespace satdump
 
                 logger->info("Set FFT size to %d", fft_size);
             }
+
             int old_rate = fft_rate;
-            if (ImGui::InputInt(_("FFT Rate"), &fft_rate))
+            ImGui::InputInt(_("FFT Rate"), &fft_rate);
+            if (fft_rate <= 0)
+                fft_rate = old_rate;
+            // set_fft_settings tears down and reallocates the whole transform while holding fft_mutex,
+            // so applying it per keystroke made typing a rate freeze the UI for seconds at large sizes.
+            // Apply once the edit is committed instead.
+            else if (ImGui::IsItemDeactivatedAfterEdit())
             {
-                if (fft_rate <= 0)
-                    fft_rate = old_rate;
-                else
-                {
-                    fft_size = fft_sizes_lut[selected_fft_size];
-                    fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
-                    waterfall_plot->set_rate(fft_rate, waterfall_rate);
-                    logger->info("Set FFT rate to %d", fft_rate);
-                }
+                fft_size = fft_sizes_lut[selected_fft_size];
+                fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+                waterfall_plot->set_rate(fft_rate, waterfall_rate);
+                logger->info("Set FFT rate to %d", fft_rate);
             }
             if (ImGui::IsItemDeactivatedAfterEdit() && fft_rate < waterfall_rate)
             {

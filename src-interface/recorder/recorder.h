@@ -92,9 +92,13 @@ namespace satdump
 
         double xconverter_frequency = 0;
 
-        int selected_fft_size = 0;
+        int selected_fft_size = 6; // mirrors fft_size below; kept in step in the constructor
         std::vector<int> fft_sizes_lut = {524288, 262144, 131072, 65536, 32768, 16384, 8192, 4096, 2048, 1024};
-        int fft_size = 8192; // * 4;
+        // 8192 samples per line at the default 120 fps - well inside the window (samplerate/rate),
+        // so nothing is zero padded. The bug here was never the size itself but that the combo
+        // defaulted to index 0 (524288) while this ran 8192, so the UI claimed the largest size and
+        // the first rate edit silently switched the block to it.
+        int fft_size = 8192;
         int fft_rate = 120;
         int waterfall_rate = 60;
 
