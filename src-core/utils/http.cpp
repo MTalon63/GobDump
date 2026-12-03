@@ -1,3 +1,4 @@
+#define SATDUMP_DLL_EXPORT 1
 #include "http.h"
 #include "http_ratelimit.h"
 #include "logger.h"
