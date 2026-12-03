@@ -5,6 +5,7 @@
 #include "logger.h"
 #include "nlohmann/json_utils.h"
 #include "utils/format.h"
+#include "utils/http.h"
 #include "utils/http_ratelimit.h"
 #include "utils/string.h"
 #include "utils/time.h"
@@ -177,6 +178,9 @@ namespace satdump
 
         for (auto &url_str : urls_to_fetch)
         {
+            if (http_abort_requests.load())
+                break; // the application is closing: do not start another transfer
+
             if (celestrak_window_closed && is_celestrak_url(url_str))
             {
                 celestrak_skipped = true;
@@ -248,6 +252,9 @@ namespace satdump
 
         for (int norad : norads_to_fetch)
         {
+            if (http_abort_requests.load())
+                break; // the application is closing: do not start another transfer
+
             if (std::find(covered_norads.begin(), covered_norads.end(), norad) != covered_norads.end())
                 continue;
 
@@ -286,6 +293,11 @@ namespace satdump
             // an update that never happened and the next real attempt would be pushed out.
             return false;
         }
+
+        // Shutting down: the fetch never completed, so do not record it as a successful update. Any
+        // pass that did finish has already stamped the time above.
+        if (http_abort_requests.load())
+            return false;
 
         // Update last update timestamp & other stuff
         h->set_meta("kepler_last_updated", std::to_string(time(0)));

@@ -187,7 +187,11 @@ namespace satdump
                     logger->error("curl_easy_perform() failed: %s", error_buffer);
                 else
                     logger->error("curl_easy_perform() failed: %s", curl_easy_strerror(res));
-                ret = 1;
+
+                // A transfer cancelled because the application is shutting down must not be retried:
+                // report it as permanent so every caller's retry loop stops at once. Otherwise the
+                // one-second sleeps between attempts outlast the shutdown watchdog.
+                ret = http_abort_requests.load() ? 2 : 1;
                 break; // transport error: not rate-limit related
             }
 
