@@ -6,6 +6,7 @@
 #include "nlohmann/json_utils.h"
 #include "passes.h"
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <string>

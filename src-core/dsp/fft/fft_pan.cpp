@@ -3,6 +3,7 @@
 #include "common/dsp/window/window.h"
 #include "logger.h"
 #include <algorithm>
+#include <cstdint>
 
 namespace satdump
 {
