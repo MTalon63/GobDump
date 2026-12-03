@@ -101,8 +101,12 @@ namespace satdump
             for (size_t i = 0; i < fft_sizes_lut.size(); i++)
                 if (fft_sizes_lut[i] == fft_size)
                     selected_fft_size = (int)i;
-            fft_plot->set_size(fft_size);
-            waterfall_plot->set_size(fft_size);
+            // The constructor applies the settings before the plots are created, so both can be null
+            // here; it sets their size itself once they exist.
+            if (fft_plot)
+                fft_plot->set_size(fft_size);
+            if (waterfall_plot)
+                waterfall_plot->set_size(fft_size);
         }
 
         int selected_fft_size = 6; // mirrors fft_size below; kept in step in the constructor
