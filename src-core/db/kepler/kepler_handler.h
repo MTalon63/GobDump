@@ -67,6 +67,11 @@ namespace satdump
         // Fetches GP data. Returns false without touching the network when the last successful
         // fetch is under 2 hours old (the feed update period) unless force is set.
         bool updateKeplerDatabase(bool force = false);
+        // Rows are keyed "<satnum>_<epoch>", so every catalog refresh inserts a whole new generation
+        // instead of replacing the old one and main.db grows without bound. Keeps the newest
+        // keep_per_satellite epochs per satellite: getKepler() wants the newest, but its
+        // closest-to-time lookup still benefits from a little history. Called after each fetch.
+        void pruneKeplerDatabase(int keep_per_satellite = 4);
 
     public: // Legacy
         std::optional<TLE> get_from_norad(int norad)

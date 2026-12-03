@@ -271,10 +271,65 @@ namespace satdump
         h->set_meta("kepler_last_updated", std::to_string(time(0)));
         h->set_meta("kepler_server_backoff_until", "0");
 
+        // A successful refresh is the moment the table grows by a full generation, so it is also the
+        // right moment to drop the generations nobody will read any more.
+        pruneKeplerDatabase();
+
         logger->info("%d Keplers in database!", h->get_table_size("kepler"));
         all_ = get_all_tles();
         eventBus->fire_event<TLEsUpdatedEvent>(TLEsUpdatedEvent());
         return true;
+    }
+
+    void KeplerDBHandler::pruneKeplerDatabase(int keep_per_satellite)
+    {
+        std::lock_guard<std::recursive_mutex> lock(h->db_mutex);
+
+        if (keep_per_satellite < 1)
+            keep_per_satellite = 1;
+
+        const int before = h->get_table_size("kepler");
+        if (before == 0)
+            return;
+
+        char *err = nullptr;
+        auto exec = [&](const std::string &sql) -> bool
+        {
+            if (sqlite3_exec(h->db, sql.c_str(), nullptr, nullptr, &err) == SQLITE_OK)
+                return true;
+            logger->error("Kepler DB prune: %s", err ? err : "unknown error");
+            sqlite3_free(err);
+            err = nullptr;
+            return false;
+        };
+
+        // Also speeds up the existing "order by epoch desc" and "order by abs(epoch - ...)" lookups.
+        exec("CREATE INDEX IF NOT EXISTS idx_kepler_sat_epoch ON kepler(satellite_number, epoch)");
+
+        // Keep the newest N epochs per satellite. Counting the epochs newer than a row is cheap
+        // because satellites only ever hold a handful of them.
+        if (!exec("CREATE TEMP TABLE kepler_keep AS SELECT k.id AS id FROM kepler k WHERE "
+                  "(SELECT COUNT(*) FROM kepler k2 WHERE k2.satellite_number = k.satellite_number "
+                  "AND k2.epoch > k.epoch) < " +
+                  std::to_string(keep_per_satellite)))
+        {
+            exec("DROP TABLE IF EXISTS kepler_keep");
+            return;
+        }
+
+        exec("DELETE FROM kepler WHERE id NOT IN (SELECT id FROM kepler_keep)");
+        exec("DROP TABLE IF EXISTS kepler_keep");
+
+        const int after = h->get_table_size("kepler");
+        const int removed = before - after;
+        if (removed > 0)
+            logger->info("Kepler DB: dropped %d expired epoch(s), %d left (%d kept per satellite)", removed, after,
+                         keep_per_satellite);
+
+        // Deleted pages are reused, not returned to the filesystem, so without this main.db stays at
+        // its high-water mark. Only worth the rewrite when a real amount went away.
+        if (removed > 1000)
+            exec("VACUUM");
     }
 
     void KeplerDBHandler::putKepler(KeplerData kep)
