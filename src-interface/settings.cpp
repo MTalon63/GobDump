@@ -248,7 +248,9 @@ namespace satdump
                         }
 
                         time_t last_update = std::stod(db->get_meta("kepler_last_updated", "0"));
-                        if (last_update == 0)
+                        if (db_keplers && db_keplers->update_in_progress)
+                            strcpy(tle_last_update, _("Updating..."));
+                        else if (last_update == 0)
                             strcpy(tle_last_update, _("Never"));
                         else
                         {

@@ -4,6 +4,7 @@
 #include "core/exception.h"
 #include "db/db_handler.h"
 #include "logger.h"
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -62,6 +63,10 @@ namespace satdump
         void putKepler(KeplerData kep);
         bool getKepler(KeplerData &kep, int norad, time_t time = -1);
         std::vector<KeplerData> getAllNewestKepler();
+
+        // True while a fetch is in flight, so the UI can say so instead of showing "Never" (or a
+        // stale date) with no indication that an update is running.
+        std::atomic<bool> update_in_progress{false};
 
         void autoUpdateKeplers();
         // Fetches GP data. Returns false without touching the network when the last successful

@@ -91,8 +91,21 @@ namespace satdump
         }
     }
 
+    // Clears the "update running" flag on every return path of updateKeplerDatabase().
+    namespace
+    {
+        struct UpdateFlagGuard
+        {
+            std::atomic<bool> &flag;
+            explicit UpdateFlagGuard(std::atomic<bool> &f) : flag(f) { flag.store(true); }
+            ~UpdateFlagGuard() { flag.store(false); }
+        };
+    } // namespace
+
     bool KeplerDBHandler::updateKeplerDatabase(bool force)
     {
+        UpdateFlagGuard updating(update_in_progress);
+
         // CelesTrak publishes GP data every 2 hours, answers a second download inside that window
         // with HTTP 403, and firewalls IPs that collect enough of them - so a repeat fetch is both
         // pointless and harmful THERE. Other mirrors (retlector, space-track, custom hosts) keep
@@ -187,6 +200,13 @@ namespace satdump
             }
             h->tr_end();
         }
+
+        // Record the timestamp as soon as a pass has stored a catalog. The per-NORAD fallbacks below
+        // can take several seconds and the app can be closed while they run, which used to lose the
+        // stamp entirely - the next launch then reported "Never" and re-downloaded everything even
+        // though the bulk data was already in the database.
+        if (fetched_anything)
+            h->set_meta("kepler_last_updated", std::to_string(time(0)));
 
         // Optional single-request fetch of all NORADs when a batch template is configured.
         std::string batch_tmpl;
