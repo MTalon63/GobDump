@@ -144,7 +144,7 @@ namespace satdump
         splitter->add_output("live");
 
         fft = std::make_shared<dsp::FFTPanBlock>(splitter->output_stream);
-        fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+        apply_fft_settings();
         fft->avg_num = 10;
         fft->start();
 
@@ -234,10 +234,8 @@ namespace satdump
                         fft_rate = evt.fft_rate;
                     if (evt.waterfall_rate != -1)
                         waterfall_rate = evt.waterfall_rate;
-                    fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+                    apply_fft_settings();
                     waterfall_plot->set_rate(fft_rate, waterfall_rate);
-                    waterfall_plot->set_size(fft->get_fft_size());
-                    fft_plot->set_size(fft->get_fft_size());
                     for (int i = 0; i < (int)fft_sizes_lut.size(); i++)
                         if (fft_sizes_lut[i] == fft_size)
                             selected_fft_size = i;
@@ -434,9 +432,7 @@ namespace satdump
             {
                 fft_size = fft_sizes_lut[selected_fft_size];
 
-                fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
-                fft_plot->set_size(fft->get_fft_size());
-                waterfall_plot->set_size(fft->get_fft_size());
+                apply_fft_settings();
 
                 logger->info("Set FFT size to %d", fft->get_fft_size());
             }
@@ -451,7 +447,7 @@ namespace satdump
             else if (ImGui::IsItemDeactivatedAfterEdit())
             {
                 fft_size = fft_sizes_lut[selected_fft_size];
-                fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+                apply_fft_settings();
                 waterfall_plot->set_rate(fft_rate, waterfall_rate);
                 logger->info("Set FFT rate to %d", fft_rate);
             }
@@ -475,7 +471,7 @@ namespace satdump
             if (ImGui::IsItemDeactivatedAfterEdit() && waterfall_rate > fft_rate)
             {
                 fft_rate = waterfall_rate;
-                fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+                apply_fft_settings();
                 waterfall_plot->set_rate(fft_rate, waterfall_rate);
                 logger->info("Set FFT rate to %d", fft_rate);
             }

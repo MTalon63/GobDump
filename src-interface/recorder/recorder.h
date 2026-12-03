@@ -92,6 +92,19 @@ namespace satdump
 
         double xconverter_frequency = 0;
 
+        // The pan block clamps a padded size it cannot afford (see set_fft_settings). Apply through
+        // here so the combo, the local size and both plots all show the size actually in use.
+        void apply_fft_settings()
+        {
+            fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+            fft_size = fft->get_fft_size();
+            for (size_t i = 0; i < fft_sizes_lut.size(); i++)
+                if (fft_sizes_lut[i] == fft_size)
+                    selected_fft_size = (int)i;
+            fft_plot->set_size(fft_size);
+            waterfall_plot->set_size(fft_size);
+        }
+
         int selected_fft_size = 6; // mirrors fft_size below; kept in step in the constructor
         std::vector<int> fft_sizes_lut = {524288, 262144, 131072, 65536, 32768, 16384, 8192, 4096, 2048, 1024};
         // 8192 samples per line at the default 120 fps - well inside the window (samplerate/rate),
