@@ -5,6 +5,7 @@
  * @brief HTTP Get/Post functions and others
  */
 
+#include <atomic>
 #include <string>
 
 namespace satdump
@@ -27,6 +28,10 @@ namespace satdump
      * for Curl, this can be used a handler to write
      * incoming data into said string.
      */
+    // Set during shutdown: any request in flight aborts within milliseconds instead of holding the
+    // exiting thread for up to the connection timeout. Cancelled requests report failure.
+    extern std::atomic<bool> http_abort_requests;
+
     size_t curl_write_std_string(void *contents, size_t size, size_t nmemb, std::string *s);
 
     /**

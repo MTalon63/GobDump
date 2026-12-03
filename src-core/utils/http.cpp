@@ -46,6 +46,22 @@ namespace satdump
         return 0;
     }
 
+    // Set during shutdown so an in-flight transfer aborts within milliseconds instead of holding the
+    // exiting thread for up to the connection timeout.
+    std::atomic<bool> http_abort_requests{false};
+
+    int curl_abortable_progress_func(void *ptr, curl_off_t TotalToDownload, curl_off_t NowDownloaded,
+                                     curl_off_t TotalToUpload, curl_off_t NowUploaded)
+    {
+        if (http_abort_requests.load())
+            return 1; // aborts the transfer (CURLE_ABORTED_BY_CALLBACK)
+
+        if (ptr != nullptr)
+            return curl_float_progress_func(ptr, TotalToDownload, NowDownloaded, TotalToUpload, NowUploaded);
+
+        return 0;
+    }
+
     struct RetryAfterCapture
     {
         std::string value;
@@ -118,6 +134,10 @@ namespace satdump
             curl_easy_setopt(curl, CURLOPT_MAXREDIRS, (long)CURL_MAX_REDIRS);
             // Never let cURL use signals: this helper is called from worker threads.
             curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+            // Installed on every request, not only those that want a progress bar: the UI shutdown
+            // sets http_abort_requests so it does not have to wait out a stalled transfer.
+            curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+            curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_abortable_progress_func);
 
             curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error_buffer);
             curl_easy_setopt(curl, CURLOPT_USERAGENT, std::string((std::string) "GobDump/v" + satdump::SATDUMP_VERSION).c_str());
@@ -148,11 +168,8 @@ namespace satdump
             }
 
             if (progress != nullptr)
-            {
+                // The callback is already the abortable one, which forwards to this pointer.
                 curl_easy_setopt(curl, CURLOPT_XFERINFODATA, progress);
-                curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_float_progress_func);
-                curl_easy_setopt(curl, CURLOPT_NOPROGRESS, false);
-            }
 
             res = curl_easy_perform(curl);
 
