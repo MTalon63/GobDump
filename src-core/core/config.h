@@ -53,7 +53,7 @@ namespace satdump
     public:
         void load(std::string path, std::string user_path);
         void loadUser(std::string user_path);
-        void saveUser();
+        bool saveUser();
 
         void registerPlugins()
         {

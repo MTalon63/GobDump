@@ -143,9 +143,26 @@ namespace satdump
         if (final_path != "")
         {
             logger->info("Loading user settings " + final_path);
-            nlohmann::ordered_json diff_json = loadJsonFile(final_path);
-            main_cfg = merge_json_diffs(default_cfg, diff_json);
-            user_cfg_path = final_path;
+            // A malformed settings.json must not be fatal: loadJsonFile() throws on a parse error,
+            // and letting that escape exits GobDump at startup with no way back short of finding and
+            // deleting the file. Move the bad file aside so the next save starts clean, and carry on
+            // with defaults.
+            try
+            {
+                nlohmann::ordered_json diff_json = loadJsonFile(final_path);
+                main_cfg = merge_json_diffs(default_cfg, diff_json);
+                user_cfg_path = final_path;
+            }
+            catch (std::exception &e)
+            {
+                std::string bad_path = final_path + ".bad";
+                std::error_code ec;
+                std::filesystem::rename(final_path, bad_path, ec);
+                logger->error("User settings at " + final_path + " could not be parsed (" + e.what() +
+                              "). Using defaults; the bad file was moved to " +
+                              (ec ? final_path + " (rename failed, left in place)" : bad_path));
+                user_cfg_path = user_path + "/settings.json";
+            }
         }
         else
         {
@@ -156,7 +173,10 @@ namespace satdump
         checkOutputDirs();
     }
 
-    void SatDumpConfigHandler::saveUser()
+    // Returns false when the file could not be written. The GUI used to show "Settings saved"
+    // unconditionally while saveJsonFile() failures were silent, which is indistinguishable from a
+    // tester's point of view from settings that randomly do not stick.
+    bool SatDumpConfigHandler::saveUser()
     {
         nlohmann::ordered_json diff_json = perform_json_diff(default_cfg, main_cfg); // Get diff between user settings and the master CFG
 
@@ -168,10 +188,17 @@ namespace satdump
         catch (std::exception &e)
         {
             logger->error("Cannot create directory for user config: %s", e.what());
-            return;
+            return false;
         }
 
         logger->info("Saving user config at " + user_cfg_path);
-        saveJsonFile(user_cfg_path, diff_json);
+        if (!saveJsonFile(user_cfg_path, diff_json))
+        {
+            logger->error("Failed to write user config to " + user_cfg_path +
+                          " - check permissions, free space and whether the file is locked by another program");
+            return false;
+        }
+
+        return true;
     }
 } // namespace satdump
