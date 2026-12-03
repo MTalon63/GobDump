@@ -38,6 +38,30 @@ namespace dsp
         line_fill = 0;
         logger->trace("FFT Rate %d, Samplerate %d, Final Size %d, Skip %d", rbuffer_rate, samplerate, rbuffer_size, rbuffer_rate - rbuffer_size);
 
+        // Two costs grow with fft_size: the transform itself, and the bins every line fills and the
+        // plots then copy and draw. Padding far past the real window only transforms zeros, and at a
+        // few hundred lines per second selecting 524288 wedged the UI outright. Bound the size to
+        // four bins per real sample and to a points-per-second budget, rounded down to a power of
+        // two - what FFTW handles best.
+        {
+            const int64_t work_budget = 40000000;
+            const int64_t allowed = std::min<int64_t>(4 * (int64_t)rbuffer_size,
+                                                      work_budget / std::max(1, rate));
+            int max_bins = 1024;
+            while ((int64_t)max_bins * 2 <= allowed)
+                max_bins *= 2;
+
+            if (fft_size > max_bins)
+            {
+                logger->warn("FFT size %d does not fit a %d-sample window at %d lines/s; using %d bins instead",
+                             fft_size, rbuffer_size, rate, max_bins);
+                fft_size = max_bins;
+                rbuffer_size = std::min<int>(rbuffer_size, fft_size);
+                line_pos = 0;
+                line_fill = 0;
+            }
+        }
+
         // Init taps, rectangular window
         fft_taps.resize(rbuffer_size);
         for (int i = 0; i < rbuffer_size; i++)

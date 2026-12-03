@@ -171,8 +171,8 @@ namespace satdump
                 selected_fft_size = i;
 
         file_sink->set_output_sample_type(baseband_format);
-        fft_plot->set_size(fft_size);
-        waterfall_plot->set_size(fft_size);
+        fft_plot->set_size(fft->get_fft_size());
+        waterfall_plot->set_size(fft->get_fft_size());
         waterfall_plot->set_rate(fft_rate, waterfall_rate);
 
         // Attempt to apply provided CLI settings
@@ -236,8 +236,8 @@ namespace satdump
                         waterfall_rate = evt.waterfall_rate;
                     fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
                     waterfall_plot->set_rate(fft_rate, waterfall_rate);
-                    waterfall_plot->set_size(fft_size);
-                    fft_plot->set_size(fft_size);
+                    waterfall_plot->set_size(fft->get_fft_size());
+                    fft_plot->set_size(fft->get_fft_size());
                     for (int i = 0; i < (int)fft_sizes_lut.size(); i++)
                         if (fft_sizes_lut[i] == fft_size)
                             selected_fft_size = i;
@@ -435,10 +435,10 @@ namespace satdump
                 fft_size = fft_sizes_lut[selected_fft_size];
 
                 fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
-                fft_plot->set_size(fft_size);
-                waterfall_plot->set_size(fft_size);
+                fft_plot->set_size(fft->get_fft_size());
+                waterfall_plot->set_size(fft->get_fft_size());
 
-                logger->info("Set FFT size to %d", fft_size);
+                logger->info("Set FFT size to %d", fft->get_fft_size());
             }
 
             int old_rate = fft_rate;

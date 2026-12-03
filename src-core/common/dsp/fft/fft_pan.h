@@ -40,6 +40,10 @@ namespace dsp
         ~FFTPanBlock();
         void set_fft_settings(int size, uint64_t samplerate, int rate = 60);
 
+        // Effective bin count after the padding rule - the display must follow this, not the size
+        // it asked for.
+        int get_fft_size() { return fft_size; }
+
         std::function<void(float *)> on_fft = [](float *) {};
 
         float avg_num = 10;
