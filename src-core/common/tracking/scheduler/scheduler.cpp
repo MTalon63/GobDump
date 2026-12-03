@@ -30,7 +30,17 @@ namespace satdump
                 for (auto &tle : tle_registry)
                     satoptions.push_back(tle.name);
 
+                // A cold start calculates passes before the first TLE fetch has finished, so every
+                // tracked object logs "NORAD #x is not available" and the schedule stays empty. Nothing
+                // recomputed it - only a pass ending or a restart did - so ask the backend loop to
+                // re-solve now that data exists.
+                const bool had_passes = !upcoming_satellite_passes_all.empty();
+                const bool have_tracked = !enabled_satellites.empty();
+
                 upcoming_satellite_passes_mtx.unlock();
+
+                if (!had_passes && have_tracked)
+                    passes_stale = true;
             });
     }
 
@@ -48,6 +58,16 @@ namespace satdump
 
     void AutoTrackScheduler::processAutotrack(double curr_time)
     {
+        // TLEs arrived after a schedule that was computed without them.
+        if (passes_stale && has_tle)
+        {
+            passes_stale = false;
+            logger->trace("TLEs arrived late; recomputing passes");
+            upcoming_satellite_passes_mtx.lock();
+            updateAutotrackPasses(curr_time);
+            upcoming_satellite_passes_mtx.unlock();
+        }
+
         if (autotrack_engaged)
         {
             upcoming_satellite_passes_mtx.lock();

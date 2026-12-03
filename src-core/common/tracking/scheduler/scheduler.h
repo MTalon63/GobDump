@@ -222,6 +222,8 @@ namespace satdump
 
     private:
         bool backend_should_run = false;
+        // Set when TLEs arrive after a pass calculation that had none; the backend loop re-solves.
+        std::atomic<bool> passes_stale{false};
         std::thread backend_thread;
         void backend_run();
 
