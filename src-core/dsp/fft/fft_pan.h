@@ -16,7 +16,8 @@ namespace satdump
         private:
             std::mutex fft_mutex;
             volk::vector<float> fft_taps;
-            int fft_size;
+            int fft_size;      // bins the display asks for
+            int fft_plan_size; // length actually transformed; bounds zero padding
             bool work();
 
             void destroy_fft();
@@ -60,7 +61,7 @@ namespace satdump
             nlohmann::ordered_json get_cfg_list()
             {
                 nlohmann::ordered_json p;
-                add_param_list(p, "size", "int", {8192, 16384, 32768, 65536, 131072}, "FFT Size");
+                add_param_list(p, "size", "int", {8192, 16384, 32768, 65536, 131072, 262144, 524288}, "FFT Size");
                 add_param_simple(p, "samplerate", "float");
                 add_param_simple(p, "rate", "int", "FFT Rate");
                 add_param_simple(p, "avg_num", "float", "Avg Num");
