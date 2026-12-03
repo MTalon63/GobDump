@@ -41,8 +41,10 @@ namespace satdump
 
             bool waterfall_need_update = false;
 
-            int waterfall_i_mod = 0;
-            int waterfall_i = 0;
+            // Fractional lines per incoming FFT: an integer divisor made 60 and 61 round to
+            // different quotients and doubled the scroll speed.
+            float waterfall_step = 1.0f;
+            float waterfall_acc = 1.0f;
 
             bool waterfall_buffer_alloc(size_t size);
 
