@@ -130,14 +130,35 @@ AutoTrackApp::AutoTrackApp(nlohmann::json settings, nlohmann::json parameters, s
     double qth_lat = settings["qth"]["lat"];
     double qth_alt = settings["qth"]["alt"];
 
+    // That QTH governs: a headless station may point from somewhere other than the machine running
+    // the GUI. But 0, 0 is never usable, and a config exported before the position was entered
+    // leaves exactly that, so fall back to the saved position instead of pointing from null island.
+    if (qth_lat == 0.0 && qth_lon == 0.0)
+    {
+        double s_lon = satdump::satdump_cfg.getValueFromSatDumpGeneral<double>("qth_lon");
+        double s_lat = satdump::satdump_cfg.getValueFromSatDumpGeneral<double>("qth_lat");
+        double s_alt = satdump::satdump_cfg.getValueFromSatDumpGeneral<double>("qth_alt");
+
+        if (s_lat != 0.0 || s_lon != 0.0)
+        {
+            qth_lon = s_lon;
+            qth_lat = s_lat;
+            qth_alt = s_alt;
+            printf("QTH is 0, 0 in this config file - using the position saved in settings.json.\n");
+            logger->trace("QTH is 0, 0 in the config; using the one from settings instead");
+        }
+    }
+
     // The coordinates go to the console only, never through the logger. A headless autotrack run
     // needs to be able to confirm which QTH it is actually pointing from, but a station position is
     // personal data and must not travel inside the log file that users attach to bug reports.
     // The log keeps the non-identifying part: whether it was set at all.
     if (qth_lat == 0.0 && qth_lon == 0.0)
     {
-        printf("WARNING: QTH is 0, 0 - pass predictions and pointing will be wrong.\n");
-        logger->warn("QTH is not set (0, 0) - pass predictions and pointing will be wrong");
+        printf("WARNING: QTH is 0, 0 both in this config file and in settings.json - pass predictions "
+               "and pointing will be wrong.\n");
+        logger->warn("QTH is not set (0, 0) in the config nor in settings - pass predictions and pointing "
+                     "will be wrong");
     }
     else
     {
