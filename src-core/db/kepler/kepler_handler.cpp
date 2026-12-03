@@ -5,6 +5,7 @@
 #include "logger.h"
 #include "nlohmann/json_utils.h"
 #include "utils/format.h"
+#include "utils/http_ratelimit.h"
 #include "utils/string.h"
 #include "utils/time.h"
 #include <algorithm>
@@ -90,19 +91,100 @@ namespace satdump
         }
     }
 
-    void KeplerDBHandler::updateKeplerDatabase()
+    bool KeplerDBHandler::updateKeplerDatabase(bool force)
     {
+        // CelesTrak publishes GP data every 2 hours, answers a second download inside that window
+        // with HTTP 403, and firewalls IPs that collect enough of them - so a repeat fetch is both
+        // pointless and harmful THERE. Other mirrors (retlector, space-track, custom hosts) keep
+        // their own schedules and must not inherit this limit, and their fetches must not count
+        // against celestrak's window, so celestrak keeps its own timestamp.
+        auto is_celestrak_url = [](const std::string &url)
+        {
+            return HttpRateLimiter::hostFromUrl(url) == "celestrak.org";
+        };
+
+        time_t celestrak_last = 0;
+        try
+        {
+            celestrak_last = (time_t)std::stoull(h->get_meta("kepler_celestrak_last_fetch", "0"));
+        }
+        catch (std::exception &)
+        {
+        }
+
+        time_t now_t = time(NULL);
+        const bool celestrak_window_closed =
+            !force && celestrak_last != 0 && now_t - celestrak_last < 7200;
+
+        // A previous update hit a 5xx. CelesTrak asks that every client stop for at least 15 minutes
+        // so the service can recover, and a restart must not immediately try again either, so the
+        // deadline lives in the DB instead of in memory.
+        time_t backoff_until = 0;
+        try
+        {
+            backoff_until = (time_t)std::stoull(h->get_meta("kepler_server_backoff_until", "0"));
+        }
+        catch (std::exception &)
+        {
+        }
+
+        if (!force && backoff_until > now_t)
+        {
+            logger->warn("Kepler update deferred: the feed returned a server error recently, %ld more "
+                         "minute(s) to wait.",
+                         (long)((backoff_until - now_t) / 60 + 1));
+            return false;
+        }
+
+        bool fetched_anything = false;
+        bool celestrak_skipped = false;
+
+        // Stops the whole update when the server asks for quiet: continuing down the NORAD list is
+        // what turns a temporary outage into a firewalled IP.
+        auto stop_on_server_error = [&]() -> bool
+        {
+            if (kepler_last_http_result() != 3)
+                return false;
+
+            h->set_meta("kepler_server_backoff_until", std::to_string(time(NULL) + 900));
+            logger->warn("Kepler update stopped: the server returned a 5xx error. CelesTrak asks that "
+                         "all queries stop for at least 15 minutes so it can recover - no further "
+                         "requests will be made until then.");
+            return true;
+        };
+
         logger->info("Updating Keplers...");
         std::vector<int> norads_to_fetch = satdump_cfg.main_cfg["kepler_settings"]["norads_to_fetch"].get<std::vector<int>>();
         std::vector<std::string> urls_to_fetch = satdump_cfg.main_cfg["kepler_settings"]["urls_to_fetch"].get<std::vector<std::string>>();
 
+        // Any NORAD that arrived in the bulk feed counts as covered, so the per-NORAD fallback below
+        // does not re-request it. Without this the fallback ran for every configured NORAD on every
+        // update - five needless requests even when the feed had just supplied all five.
+        std::vector<int> covered_norads;
+
         for (auto &url_str : urls_to_fetch)
         {
+            if (celestrak_window_closed && is_celestrak_url(url_str))
+            {
+                celestrak_skipped = true;
+                logger->info("Skipping %s: celestrak data does not refresh for %ld more minute(s)",
+                             url_str.c_str(), (long)((7200 - (now_t - celestrak_last)) / 60));
+                continue;
+            }
+
             auto keps = tryFetchOMMFileFromURL(url_str);
+            if (stop_on_server_error())
+                return false;
+            fetched_anything = fetched_anything || !keps.empty();
+            if (!keps.empty() && is_celestrak_url(url_str))
+                h->set_meta("kepler_celestrak_last_fetch", std::to_string(time(NULL)));
 
             h->tr_begin();
             for (auto &t : keps)
+            {
                 putKepler(t);
+                covered_norads.push_back((int)t.satellite_number);
+            }
             h->tr_end();
         }
 
@@ -115,10 +197,14 @@ namespace satdump
             catch (std::exception &e) { logger->warn("kepler_settings[url_batch_template] invalid: %s", e.what()); }
         }
 
-        std::vector<int> covered_norads;
         if (!batch_tmpl.empty() && !norads_to_fetch.empty())
         {
             auto batch_keps = tryFetchOMMsForNorads(norads_to_fetch, batch_tmpl);
+            if (stop_on_server_error())
+                return false;
+            fetched_anything = fetched_anything || !batch_keps.empty();
+            if (!batch_keps.empty() && is_celestrak_url(batch_tmpl))
+                h->set_meta("kepler_celestrak_last_fetch", std::to_string(time(NULL)));
 
             h->tr_begin();
             for (auto &t : batch_keps)
@@ -130,23 +216,65 @@ namespace satdump
         }
 
         // Per-NORAD fallback for any NORAD not covered by the batch request.
+        std::string norad_tmpl;
+        try
+        {
+            norad_tmpl = satdump_cfg.main_cfg["kepler_settings"]["url_template"].get<std::string>();
+        }
+        catch (std::exception &)
+        {
+        }
+        const bool norad_tmpl_is_celestrak = is_celestrak_url(norad_tmpl);
+
         for (int norad : norads_to_fetch)
         {
             if (std::find(covered_norads.begin(), covered_norads.end(), norad) != covered_norads.end())
                 continue;
 
+            if (celestrak_window_closed && norad_tmpl_is_celestrak)
+            {
+                celestrak_skipped = true;
+                break; // every remaining NORAD would hit the same rule
+            }
+
             auto tles = tryFetchSingleOMMwithNorad(norad);
+            if (stop_on_server_error())
+                return false;
             if (tles.size() == 1)
+            {
                 putKepler(tles[0]);
-            else
+                fetched_anything = true;
+                if (norad_tmpl_is_celestrak)
+                    h->set_meta("kepler_celestrak_last_fetch", std::to_string(time(NULL)));
+            }
+            else if (kepler_last_http_result() == 0)
+                // Only a real answer with the wrong number of records; a failed fetch has already
+                // logged why, and reporting it as "(0)" reads like the server sent an empty catalog.
                 logger->error("There should only be one Kepler per norad! %d (%d)", norad, tles.size());
+        }
+
+        // Only when something celestrak was actually skipped - a config that never touches celestrak
+        // must not print this at all.
+        if (celestrak_skipped)
+            logger->warn("CelesTrak fetch skipped: last celestrak download was %ld minute(s) ago and its "
+                         "data refreshes every 2 hours. Other feeds were not affected.",
+                         (long)((now_t - celestrak_last) / 60));
+
+        if (!fetched_anything && celestrak_skipped)
+        {
+            // Nothing was fetched, so do not advance the timestamp - otherwise the UI would claim
+            // an update that never happened and the next real attempt would be pushed out.
+            return false;
         }
 
         // Update last update timestamp & other stuff
         h->set_meta("kepler_last_updated", std::to_string(time(0)));
+        h->set_meta("kepler_server_backoff_until", "0");
+
         logger->info("%d Keplers in database!", h->get_table_size("kepler"));
         all_ = get_all_tles();
         eventBus->fire_event<TLEsUpdatedEvent>(TLEsUpdatedEvent());
+        return true;
     }
 
     void KeplerDBHandler::putKepler(KeplerData kep)

@@ -92,7 +92,8 @@ namespace satdump
                                              std::string post_req, bool is_post, float *progress)
     {
         const int max_429_retries = 2; // plus the initial attempt
-        bool ret = 1;
+        // int, not bool: the return contract has three states (0 success, 1 retryable, 2 permanent).
+        int ret = 1;
 
         ensure_curl_global_init();
 
@@ -190,10 +191,26 @@ namespace satdump
             }
             else
             {
-                logger->error("HTTP request to %s failed with status %ld", url_str.c_str(), http_code);
+                // 4xx is the server saying "do not ask again like this". CelesTrak answers a repeat
+                // download inside the same 2-hour GP update window with 403, and firewalls IPs that
+                // accumulate 1000+ of them in a day - so retrying is actively harmful, and the body
+                // carries the explanation the user needs. 408/429 are the exceptions: those mean
+                // "later", not "never".
+                const bool permanent = http_code >= 400 && http_code < 500 &&
+                                       http_code != 408 && http_code != 429;
+                // 5xx is the server telling everyone to stop. CelesTrak asks for all queries to
+                // cease for at least 15 minutes so the service can recover, and a client that
+                // keeps asking prolongs the outage for every other user. Reported separately (3) so
+                // a caller running a batch can abort the whole batch instead of moving on.
+                const bool server_error = http_code >= 500 && http_code < 600;
+
+                logger->error("HTTP request to %s failed with status %ld%s", url_str.c_str(), http_code,
+                              permanent ? " (will not be retried)"
+                                        : (server_error ? " (server error - stop querying)" : ""));
                 if (!result.empty())
-                    logger->error("Response body starts with: %s", http_body_snippet(result).c_str());
-                ret = 1;
+                    logger->error("Server said: %s", http_body_snippet(result).c_str());
+
+                ret = permanent ? 2 : (server_error ? 3 : 1);
             }
             break;
         }

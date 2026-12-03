@@ -38,7 +38,10 @@ namespace satdump
      * @param result HTTP response, as a string
      * @param added_header optional additional headers
      * @param progress optional progress float pointer
-     * @return 0 on 2xx/non-HTTP, 1 otherwise; check before parsing.
+     * @return 0 on success, 1 on a failure worth retrying (transport error, 408/429),
+     *         2 on a permanent failure (4xx) where retrying only makes things worse,
+     *         3 on a server error (5xx): stop querying entirely for a while rather than retry.
+     *         Treat anything non-zero as failure; do not parse result.
      */
     int perform_http_request(std::string url, std::string &result, std::string added_header = "", float *progress = nullptr);
 
