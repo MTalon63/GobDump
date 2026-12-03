@@ -84,3 +84,86 @@
 
         return out;
     }
+
+    // settings.json has two shapes a credential can take: a bare value ("key": "x") or a typed
+    // wrapper ({"type": ..., "value": x}). redact_sensitive() stops at the '{' and leaves the value
+    // inside the wrapper untouched, and it deliberately does not treat "login"/"qth" as credentials
+    // because those words are benign in log prose. A settings file is different: every such key is
+    // either a credential or a station position, and this path only runs when the file could not be
+    // parsed, so it has to work textually.
+    std::string redact_settings_line(const std::string &line)
+    {
+        static const char *labels[] = {"password", "passwd", "secret",     "token", "api_key",
+                                       "apikey",   "identity", "cookie",   "authorization",
+                                       "credential", "login",  "qth"};
+
+        std::string out = line;
+        size_t pos = 0;
+
+        while ((pos = out.find('"', pos)) != std::string::npos)
+        {
+            size_t key_end = out.find('"', pos + 1);
+            if (key_end == std::string::npos)
+                break;
+
+            std::string key = out.substr(pos + 1, key_end - pos - 1);
+            std::string lower = key;
+            for (auto &c : lower)
+                c = (char)std::tolower((unsigned char)c);
+
+            bool credential = false;
+            for (const char *l : labels)
+                if (lower.find(l) != std::string::npos)
+                    credential = true;
+
+            if (!credential)
+            {
+                pos = key_end + 1;
+                continue;
+            }
+
+            // Skip the separator, then an optional {"...value": } wrapper.
+            size_t k = out.find(':', key_end);
+            if (k == std::string::npos)
+                break;
+            k++;
+            while (k < out.size() && (out[k] == ' ' || out[k] == '\t'))
+                k++;
+
+            size_t value_key = out.find("\"value\"", k);
+            size_t brace = out.find('{', k);
+            if (brace != std::string::npos && value_key != std::string::npos && value_key < out.find('}', k))
+                k = out.find(':', value_key) + 1;
+
+            while (k < out.size() && (out[k] == ' ' || out[k] == '\t'))
+                k++;
+
+            // A quoted value is replaced inside its quotes, so the line stays valid-looking JSON.
+            size_t vstart = k, vend = k;
+            if (k < out.size() && (out[k] == '"' || out[k] == '\''))
+            {
+                char q = out[k];
+                vstart = k + 1;
+                vend = out.find(q, vstart);
+                if (vend == std::string::npos)
+                    break;
+            }
+            else
+            {
+                while (vend < out.size() && !std::isspace((unsigned char)out[vend]) && out[vend] != ',' &&
+                       out[vend] != '}' && out[vend] != ']')
+                    vend++;
+            }
+
+            if (vend > vstart)
+            {
+                out.replace(vstart, vend - vstart, "***");
+                pos = vstart + 3;
+            }
+            else
+                pos = vend + 1;
+        }
+
+        return out;
+    }
+

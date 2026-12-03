@@ -296,7 +296,7 @@ namespace satdump
                 std::ofstream out(settings_dst);
                 std::string line;
                 while (std::getline(in, line))
-                    out << redact_sensitive(line) << "\n";
+                    out << redact_settings_line(line) << "\n";
                 notes += "- settings.json: not valid JSON (" + std::string(e.what()) +
                          "), copied with line redaction\n";
             }

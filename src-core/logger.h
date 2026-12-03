@@ -163,6 +163,7 @@ namespace slog
 // Replaces values assigned to credential-like labels (password=, secret:, token=, ...) with ***.
 // Applied to every message in Logger::log, so no sink can leak them.
 SATDUMP_DLL std::string redact_sensitive(const std::string &msg);
+SATDUMP_DLL std::string redact_settings_line(const std::string &line);
 
 SATDUMP_DLL extern std::shared_ptr<slog::Logger> logger;
 
