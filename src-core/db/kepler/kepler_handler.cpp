@@ -250,6 +250,13 @@ namespace satdump
         }
         const bool norad_tmpl_is_celestrak = is_celestrak_url(norad_tmpl);
 
+        // A template without %NORAD% returns the whole active catalog, and that is the usual
+        // workaround when celestrak is unreachable - so fetch it once and pick the wanted
+        // satellites locally, instead of downloading the same feed again for every NORAD.
+        const bool norad_tmpl_is_feed = norad_tmpl.find("%NORAD%") == std::string::npos;
+        std::vector<KeplerData> norad_feed;
+        bool norad_feed_fetched = false;
+
         for (int norad : norads_to_fetch)
         {
             if (http_abort_requests.load())
@@ -264,6 +271,37 @@ namespace satdump
                 break; // every remaining NORAD would hit the same rule
             }
 
+            // Bulk feed: one download serves every NORAD still missing from the database.
+            if (norad_tmpl_is_feed)
+            {
+                if (!norad_feed_fetched)
+                {
+                    norad_feed = tryFetchOMMFileFromURL(norad_tmpl);
+                    norad_feed_fetched = true;
+                }
+
+                if (stop_on_server_error())
+                    return false;
+
+                if (norad_feed.empty())
+                    break; // nothing usable came back, and the reason is already logged
+
+                const KeplerData *newest = nullptr;
+                for (auto &k : norad_feed)
+                    if ((int)k.satellite_number == norad && (newest == nullptr || k.epoch > newest->epoch))
+                        newest = &k;
+
+                if (newest == nullptr)
+                {
+                    logger->warn("Kepler feed has no record for NORAD %d (skipping)", norad);
+                    continue;
+                }
+
+                putKepler(*newest);
+                fetched_anything = true;
+                continue;
+            }
+
             auto tles = tryFetchSingleOMMwithNorad(norad);
             if (stop_on_server_error())
                 return false;
@@ -274,9 +312,10 @@ namespace satdump
                 if (norad_tmpl_is_celestrak)
                     h->set_meta("kepler_celestrak_last_fetch", std::to_string(time(NULL)));
             }
-            else if (kepler_last_http_result() == 0)
-                // Only a real answer with the wrong number of records; a failed fetch has already
-                // logged why, and reporting it as "(0)" reads like the server sent an empty catalog.
+            else if (tles.size() > 1)
+                // Several records for one NORAD is a real anomaly. A feed that simply does not carry
+                // this satellite is reported by the fetch itself - "(0)" here read like the server
+                // had answered with an empty catalog.
                 logger->error("There should only be one Kepler per norad! %d (%d)", norad, tles.size());
         }
 
