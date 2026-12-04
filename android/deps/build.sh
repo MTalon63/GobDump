@@ -323,9 +323,11 @@ build_uhd() {
     # 'ninja install' tries to link the utilities, which fails on Android (-lpthread);
     # the app only needs the headers and the static library.
     cp -r ../host/include/* $OUTPUT_DIR/$1/include/
-    # version.hpp and config.h are generated during the build
+    # version.hpp and config.hpp are generated during the build. UHD's own config.h
+    # must NOT be installed here: the shared include directory is on the compiler's
+    # include path for every dep, and libusb's '#include <config.h>' would pick it up
+    # instead of its own.
     cp -r include/uhd/* $OUTPUT_DIR/$1/include/uhd/
-    cp include/config.h $OUTPUT_DIR/$1/include/
     cp lib/libuhd.a $OUTPUT_DIR/$1/lib/
     cd ..
     rm -rf build
