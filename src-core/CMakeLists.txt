@@ -219,6 +219,25 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(gobdump_core PUBLIC Threads::Threads)
 
+# OS credential store used by core/credentials.cpp
+if(WIN32)
+    target_link_libraries(gobdump_core PUBLIC advapi32)
+elseif(APPLE)
+    find_library(CREDS_SECURITY Security)
+    if(CREDS_SECURITY)
+        target_link_libraries(gobdump_core PUBLIC ${CREDS_SECURITY})
+        target_compile_definitions(gobdump_core PUBLIC CREDS_HAVE_SECURITY=1)
+    endif()
+elseif(UNIX AND NOT ANDROID)
+    # Required: with no backend secrets are written to settings.json in plaintext.
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBSECRET REQUIRED libsecret-1)
+    target_link_libraries(gobdump_core PUBLIC ${LIBSECRET_LIBRARIES})
+    target_include_directories(gobdump_core PUBLIC ${LIBSECRET_INCLUDE_DIRS})
+    target_compile_definitions(gobdump_core PUBLIC CREDS_HAVE_LIBSECRET=1)
+    message(STATUS "Building with libsecret credential storage")
+endif()
+
 # Armadillo
 find_package(Armadillo)
 

@@ -261,6 +261,7 @@ sudo apt install git build-essential cmake ninja-build pkgconf libfftw3-dev libp
                  libtiff-dev libjemalloc-dev libcurl4-openssl-dev libsqlite3-dev
 sudo apt install libvolk-dev       # If this package is not found, use libvolk2-dev or libvolk1-dev
 sudo apt install libnng-dev        # If this package is not found, follow the NNG instructions below
+sudo apt install libsecret-1-dev   # Required: credentials go to the OS keyring, configure fails without it
 
 sudo apt install ocl-icd-opencl-dev opencl-headers
 
@@ -285,7 +286,7 @@ sudo apt install git build-essential cmake ninja-build pkgconf libfftw3-dev libp
                  libglfw3-dev zenity portaudio19-dev libzstd-dev libhdf5-dev librtlsdr-dev \
                  libhackrf-dev libairspy-dev libairspyhf-dev libad9361-dev libiio-dev \
                  libbladerf-dev libomp-dev intel-opencl-icd mesa-opencl-icd \
-                 libdbus-1-dev libarmadillo-dev libsqlite3-dev
+                 libdbus-1-dev libarmadillo-dev libsqlite3-dev libsecret-1-dev
 ```
 
 </details>
@@ -295,7 +296,7 @@ sudo apt install git build-essential cmake ninja-build pkgconf libfftw3-dev libp
 
 ```bash
 sudo dnf install git cmake ninja-build g++ fftw-devel volk-devel libpng-devel jemalloc-devel \
-                 libtiff-devel nng-devel curl-devel sqlite-devel
+                 libtiff-devel nng-devel curl-devel sqlite-devel libsecret-devel
 sudo dnf install ocl-icd opencl-headers
 
 # (Optional)
@@ -317,7 +318,7 @@ sudo dnf install intel-opencl                                       # Enables Op
 # Adding the testing repository is required for libvolk-dev.
 # You need to build libnng from source, see below.
 sudo apk add git cmake ninja make g++ pkgconf fftw-dev libvolk-dev libpng-dev \
-             jemalloc-dev tiff-dev curl-dev sqlite-dev
+             jemalloc-dev tiff-dev curl-dev sqlite-dev libsecret-dev
 sudo apk add opencl-dev
 
 # (Optional)
@@ -343,6 +344,8 @@ sudo apk add librtlsdr-dev hackrf-dev airspyone-host-dev airspyhf-dev  # Librari
 sudo emerge --ask dev-vcs/git sci-libs/fftw dev-libs/jemalloc sci-libs/volk \
                   media-libs/libpng media-libs/tiff net-misc/curl dev-db/sqlite
 
+sudo emerge --ask app-crypt/libsecret    # Required: credentials go to the OS keyring
+
 sudo emerge --ask media-libs/glfw gnome-extra/zenity sys-apps/dbus          # Only if you want to build the GUI Version
 sudo emerge --ask media-libs/portaudio                                      # Only if you want audio output
 sudo emerge --ask app-arch/zstd                                             # Only if you want to build with ZIQ Recording compression
@@ -362,7 +365,7 @@ sudo emerge --ask dev-libs/opencl-icd-loader                                # Op
 ```bash
 sudo zypper install git gcc-c++ cmake ninja pkgconf fftw3-devel libpng-devel \
                     libtiff-devel jemalloc-devel libcurl-devel volk-devel \
-                    nng-devel sqlite3-devel
+                    nng-devel sqlite3-devel libsecret-devel
 sudo zypper install opencl-headers libOpenCL1
 
 # (Optional)
@@ -379,6 +382,16 @@ sudo zypper install Mesa-libOpenCL                                         # For
 ```
 
 </details>
+
+---
+
+Credential storage: passwords (EUMETSAT, etc.) are kept in the OS keyring through
+libsecret, so `libsecret-1-dev` / `libsecret-devel` / `libsecret-dev` is **required** on
+Linux and BSD - configure stops with a pkg-config error without it. Windows uses the
+Credential Manager and macOS the Keychain, nothing extra to install there. The keyring
+service itself (gnome-keyring, KWallet with the Secret Service interface) has to be running
+in your session; without one the keyring calls fail and the secret falls back to plaintext
+in `settings.json` (the GUI warns about it in its log).
 
 ---
 
