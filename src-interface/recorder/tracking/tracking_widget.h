@@ -44,6 +44,11 @@ namespace satdump
         int selected_rotator_handler = 0;
 
         bool config_window_was_asked = false, show_window_config = false;
+
+        // True when the rotator address/port came from a CLI/autotrack config file. saveConfig()
+        // then preserves the stored settings instead of overwriting them, so a headless run does
+        // not clobber the GUI config (and concurrent instances do not fight over it).
+        bool rotator_settings_from_cli = false;
         bool satellite_finder_was_asked = false, show_satellite_finder_window = false;
 
     private:
@@ -54,7 +59,18 @@ namespace satdump
             cfg["rotator_algo"] = object_tracker.getRotatorConfig();
             cfg["autotrack_cfg"] = auto_scheduler.getAutoTrackCfg();
             if (rotator_handler)
-                cfg["rotator_config"][rotator_handler->get_id()] = rotator_handler->get_settings();
+            {
+                if (rotator_settings_from_cli)
+                {
+                    // Came from a CLI config file: keep whatever the GUI had stored, so multiple
+                    // headless instances with different rotators do not overwrite each other.
+                    nlohmann::json old_cfg = db->get_user_json("recorder_tracking");
+                    if (!old_cfg.is_null() && old_cfg.contains("rotator_config"))
+                        cfg["rotator_config"] = old_cfg["rotator_config"];
+                }
+                else
+                    cfg["rotator_config"][rotator_handler->get_id()] = rotator_handler->get_settings();
+            }
 
             db->set_user_json("recorder_tracking", cfg);
         }

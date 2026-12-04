@@ -23,7 +23,10 @@ namespace satdump
             logger->error("Could not get QTH lon/lat! %s", e.what());
         }
 
-        logger->trace("Using QTH %f %f Alt %f", qth_lon, qth_lat, qth_alt);
+        // Deliberately not logging the coordinates: a station position is personal data, and the
+        // trace level goes into the log file that users attach to bug reports. Whether it is set
+        // at all is the diagnostically useful part (0,0,0 silently breaks pass predictions).
+        logger->trace("QTH %s", (qth_lat == 0.0 && qth_lon == 0.0) ? "is not set (0, 0)" : "loaded from settings");
 
         rotator_options = rotator::getRotatorHandlerOptions();
         for (auto &st : rotator_options)
@@ -80,6 +83,34 @@ namespace satdump
             if (cli_settings.contains("engage_autotrack") && cli_settings["engage_autotrack"].get<bool>())
             {
                 auto_scheduler.setEngaged(true, getTime());
+            }
+
+            // Apply rotator settings from the config file (headless/autotrack usage).
+            // Previously only engage_autotrack was read here, so a rotator configured in the
+            // CLI config was silently ignored and the handler kept its defaults (127.0.0.1:4533).
+            // Accepts both shapes: tracking.rotator_config.rotctl.{address,port} (what the GUI
+            // export writes) and a flat tracking.rotator_config.{address,port}.
+            if (rotator_handler && cli_settings.contains("tracking") && cli_settings["tracking"].contains("rotator_config"))
+            {
+                try
+                {
+                    nlohmann::json rcfg = cli_settings["tracking"]["rotator_config"];
+                    if (rcfg.contains(rotator_handler->get_id()))
+                        rcfg = rcfg[rotator_handler->get_id()];
+
+                    if (rcfg.is_object() && (rcfg.contains("address") || rcfg.contains("port")))
+                    {
+                        rotator_handler->set_settings(rcfg);
+                        rotator_settings_from_cli = true;
+
+                        nlohmann::json applied = rotator_handler->get_settings();
+                        logger->info("Rotator from config: %s:%d", applied["address"].get<std::string>().c_str(), applied["port"].get<int>());
+                    }
+                }
+                catch (std::exception &e)
+                {
+                    logger->error("Error applying rotator settings from config: %s", e.what());
+                }
             }
         }
     }

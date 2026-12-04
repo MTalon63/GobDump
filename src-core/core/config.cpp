@@ -180,12 +180,28 @@ namespace satdump
         if (final_path != "")
         {
             logger->info("Loading user settings " + final_path);
-            nlohmann::ordered_json diff_json = loadJsonFile(final_path);
-            main_cfg = merge_json_diffs(default_cfg, diff_json);
-            user_cfg_path = final_path;
+            // A malformed settings.json must not be fatal: move it aside and carry on with defaults.
+            bool loaded = false;
+            try
+            {
+                nlohmann::ordered_json diff_json = loadJsonFile(final_path);
+                main_cfg = merge_json_diffs(default_cfg, diff_json);
+                user_cfg_path = final_path;
+                loaded = true;
+            }
+            catch (std::exception &e)
+            {
+                std::string bad_path = final_path + ".bad";
+                std::error_code ec;
+                std::filesystem::rename(final_path, bad_path, ec);
+                logger->error("User settings at " + final_path + " could not be parsed (" + e.what() +
+                              "). Using defaults; the bad file was moved to " +
+                              (ec ? final_path + " (rename failed, left in place)" : bad_path));
+                user_cfg_path = user_path + "/settings.json";
+            }
 
             // Plaintext left by an older build: move it into the keyring and rewrite the file.
-            if (expandSecrets(main_cfg, default_cfg))
+            if (loaded && expandSecrets(main_cfg, default_cfg))
                 saveUser();
         }
         else
@@ -197,7 +213,10 @@ namespace satdump
         checkOutputDirs();
     }
 
-    void SatDumpConfigHandler::saveUser()
+    // Returns false when the file could not be written. The GUI used to show "Settings saved"
+    // unconditionally while saveJsonFile() failures were silent, which is indistinguishable from a
+    // tester's point of view from settings that randomly do not stick.
+    bool SatDumpConfigHandler::saveUser()
     {
         nlohmann::ordered_json diff_json = perform_json_diff(default_cfg, main_cfg); // Get diff between user settings and the master CFG
         collapseSecrets(diff_json);
@@ -210,10 +229,17 @@ namespace satdump
         catch (std::exception &e)
         {
             logger->error("Cannot create directory for user config: %s", e.what());
-            return;
+            return false;
         }
 
         logger->info("Saving user config at " + user_cfg_path);
-        saveJsonFile(user_cfg_path, diff_json);
+        if (!saveJsonFile(user_cfg_path, diff_json))
+        {
+            logger->error("Failed to write user config to " + user_cfg_path +
+                          " - check permissions, free space and whether the file is locked by another program");
+            return false;
+        }
+
+        return true;
     }
 } // namespace satdump

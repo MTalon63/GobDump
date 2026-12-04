@@ -1,6 +1,7 @@
 #include "fft_pan.h"
 #include "logger.h"
 #include "common/dsp/window/window.h"
+#include <cstdint>
 
 namespace dsp
 {
@@ -29,11 +30,38 @@ namespace dsp
 
         // Compute FFT settings. One line is produced per rbuffer_rate input samples and
         // uses only the leading rbuffer_size of them.
-        rbuffer_rate = (samplerate / rate);
-        rbuffer_size = std::min<int>(rbuffer_rate, fft_size);
+        // A rate above the sample rate makes this 0, which left work() spinning forever in its
+        // decimation loop (take = 0, no samples consumed, the line never completes). Clamp to one
+        // sample per line - absurd, but bounded, and the trace line below shows it.
+        rbuffer_rate = std::max<int>(1, (int)(samplerate / (uint64_t)rate));
+        rbuffer_size = std::max<int>(1, std::min<int>(rbuffer_rate, fft_size));
         line_pos = 0;
         line_fill = 0;
         logger->trace("FFT Rate %d, Samplerate %d, Final Size %d, Skip %d", rbuffer_rate, samplerate, rbuffer_size, rbuffer_rate - rbuffer_size);
+
+        // Two costs grow with fft_size: the transform itself, and the bins every line fills and the
+        // plots then copy and draw. Padding far past the real window only transforms zeros, and at a
+        // few hundred lines per second selecting 524288 wedged the UI outright. Bound the size to
+        // four bins per real sample and to a points-per-second budget, rounded down to a power of
+        // two - what FFTW handles best.
+        {
+            const int64_t work_budget = 40000000;
+            const int64_t allowed = std::min<int64_t>(4 * (int64_t)rbuffer_size,
+                                                      work_budget / std::max(1, rate));
+            int max_bins = 1024;
+            while ((int64_t)max_bins * 2 <= allowed)
+                max_bins *= 2;
+
+            if (fft_size > max_bins)
+            {
+                logger->warn("FFT size %d does not fit a %d-sample window at %d lines/s; using %d bins instead",
+                             fft_size, rbuffer_size, rate, max_bins);
+                fft_size = max_bins;
+                rbuffer_size = std::min<int>(rbuffer_size, fft_size);
+                line_pos = 0;
+                line_fill = 0;
+            }
+        }
 
         // Init taps, rectangular window
         fft_taps.resize(rbuffer_size);

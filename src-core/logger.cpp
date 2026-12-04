@@ -183,7 +183,7 @@ namespace slog
         // RAII: a sink throwing used to skip the unlock and deadlock all logging permanently
         std::lock_guard<std::mutex> lck(sink_mtx);
         LogMsg m;
-        m.str = v;
+        m.str = redact_sensitive(v); // credentials must not reach any sink, console or file
         m.lvl = lvl;
 
         // Push to init buffer to dump to sinks added later

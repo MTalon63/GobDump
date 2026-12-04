@@ -1,6 +1,8 @@
 #include "usrp_sdr.h"
 #include "init.h"
 #include "core/config.h"
+#include <algorithm>
+#include <cmath>
 
 void USRPSource::set_gains()
 {
@@ -245,6 +247,27 @@ void USRPSource::start_status_worker(uhd::usrp::multi_usrp::sptr dev, int chan)
                             temp_c = std::stof(v.value);
                             temp_unit = v.unit;
                             has_temp = true;
+
+                            // On B2x0-class boards UHD derives this from the AD936x's single 8-bit
+                            // temperature register as (code / 1.140) - 30, so the representable span
+                            // is only -30..+194 C at ~0.88 C per step. The part itself is a -40..+85 C
+                            // device, so anything above ~125 C is a failed read, not a hot board -
+                            // clamp rather than hand the UI an impossible number.
+                            constexpr float kMinTempC = -30.0f;
+                            constexpr float kMaxTempC = 125.0f;
+                            if (!std::isfinite(temp_c) || temp_c < kMinTempC || temp_c > kMaxTempC)
+                            {
+                                static bool logged_temp_clamp = false;
+                                if (!logged_temp_clamp)
+                                {
+                                    logger->debug("USRP temp %.1f %s outside the sane range for an AD936x "
+                                                  "(%+.0f..%+.0f C), clamping",
+                                                  temp_c, v.unit.c_str(), kMinTempC, kMaxTempC);
+                                    logged_temp_clamp = true;
+                                }
+                                temp_c = std::isfinite(temp_c) ? std::clamp(temp_c, kMinTempC, kMaxTempC)
+                                                               : kMinTempC;
+                            }
                         }
                         else if (name == "rssi")
                         {

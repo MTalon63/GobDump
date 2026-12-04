@@ -3,10 +3,13 @@
 #include "core/plugin.h"
 #include "i18n.h"
 #include "imgui/imgui.h"
+#include <atomic>
 #include <cstddef>
 #include <string>
 
 #include "core/config.h"
+#include "db/db_handler.h"
+#include "logger.h"
 
 #include "core/opencl.h"
 #include "main_ui.h"
@@ -40,6 +43,8 @@ namespace satdump
 
         bool iers_are_update = false;
         bool tles_are_update = false;
+        // -1 idle, 0 = refused because the data is under 2 hours old, 1 = fetched
+        std::atomic<int> tles_update_result{-1};
         char iers_last_update[80];
         char tle_last_update[80];
 
@@ -187,6 +192,28 @@ namespace satdump
                         for (std::pair<std::string, satdump::params::EditableParameter> &p : settings_general)
                             p.second.draw();
 
+                        // Support bundle. It lives here, not behind a CLI flag, because the people who
+                        // need it are reporting a bug from the GUI - and the files it collects
+                        // (settings.json, main.db) hold the EUMETSAT key/secret and the Space-Track
+                        // login in plain text.
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::Text(_("Support Bundle"));
+                        ImGui::TableSetColumnIndex(1);
+                        if (ImGui::Button(_("Export###exportSupportBundle")))
+                        {
+                            std::string bundle_path, bundle_msg;
+                            if (satdump::makeSupportBundle(bundle_path, bundle_msg))
+                            {
+                                saved_message.set_message(style::theme.green, _("Bundle written to ") + bundle_path);
+                                logger->info("Support bundle written to %s", bundle_path.c_str());
+                            }
+                            else
+                                saved_message.set_message(style::theme.red, bundle_msg);
+                        }
+                        ImGui::SameLine(0.0f, 10.0f * ui_scale);
+                        ImGui::TextDisabled(_("Credentials are redacted"));
+
                         // Keplers (used to be TLEs)
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);
@@ -201,15 +228,29 @@ namespace satdump
                                 [](int)
                                 {
                                     tles_are_update = true;
-                                    db_keplers->updateKeplerDatabase();
+                                    tles_update_result = db_keplers->updateKeplerDatabase() ? 1 : 0;
                                     tles_are_update = false;
                                 });
                         }
                         if (disable_update_button)
                             style::endDisabled();
 
+                        // Tell the user when nothing was fetched, instead of leaving them looking at
+                        // an unchanged "Last updated" line and assuming the button is broken.
+                        if (!tles_are_update && tles_update_result.load() != -1)
+                        {
+                            if (tles_update_result.exchange(-1) == 0)
+                                saved_message.set_message(style::theme.yellow,
+                                                          _("Not fetched: TLEs were updated less than 2 hours ago "
+                                                            "(feeds publish every 2 hours)"));
+                            else
+                                saved_message.set_message(style::theme.green, _("TLE database updated"));
+                        }
+
                         time_t last_update = std::stod(db->get_meta("kepler_last_updated", "0"));
-                        if (last_update == 0)
+                        if (db_keplers && db_keplers->update_in_progress)
+                            strcpy(tle_last_update, _("Updating..."));
+                        else if (last_update == 0)
                             strcpy(tle_last_update, _("Never"));
                         else
                         {
@@ -341,9 +382,19 @@ namespace satdump
                 // Theme
                 satdump::satdump_cfg.main_cfg["user_interface"]["theme"]["value"] = themes[selected_theme];
 
-                // Plugin Settings
+                // Plugin Settings. One plugin throwing must not skip the main save below - that used
+                // to lose every setting in the window with no message at all.
                 for (auto &plugin_hdl : satdump_cfg.plugin_config_handlers)
-                    plugin_hdl.save();
+                {
+                    try
+                    {
+                        plugin_hdl.save();
+                    }
+                    catch (std::exception &e)
+                    {
+                        logger->error("Plugin settings save failed: %s", e.what());
+                    }
+                }
 
                 // Re-initialize auto TLE update
                 ui_thread_pool.push(
@@ -352,14 +403,19 @@ namespace satdump
                        
                     });
 
-                // Save config files
-                satdump_cfg.saveUser();
+                // Save config files. Report what actually happened: the green "Settings saved" used to
+                // be shown even when the write failed, so a locked/read-only settings file looked
+                // exactly like settings that silently refuse to stick.
+                bool saved_ok = satdump_cfg.saveUser();
                 if (advanced_mode)
                     pipeline::savePipelines();
 
                 // Clean up
                 advanced_mode = getValueOrDefault(satdump::satdump_cfg.main_cfg["user_interface"]["advanced_mode"]["value"], false);
-                saved_message.set_message(style::theme.green, _("Settings saved"));
+                if (saved_ok)
+                    saved_message.set_message(style::theme.green, _("Settings saved"));
+                else
+                    saved_message.set_message(style::theme.red, _("Could not save settings - see the log"));
                 satdump::update_ui = true;
             }
 

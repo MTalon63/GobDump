@@ -1,3 +1,4 @@
+#define SATDUMP_DLL_EXPORT 1
 #include "http.h"
 #include "http_ratelimit.h"
 #include "logger.h"
@@ -43,6 +44,22 @@ namespace satdump
             *pptr = (float)NowDownloaded / (float)TotalToDownload;
         else if (TotalToUpload != 0)
             *pptr = (float)NowUploaded / (float)TotalToUpload;
+        return 0;
+    }
+
+    // Set during shutdown so an in-flight transfer aborts within milliseconds instead of holding the
+    // exiting thread for up to the connection timeout.
+    std::atomic<bool> http_abort_requests{false};
+
+    int curl_abortable_progress_func(void *ptr, curl_off_t TotalToDownload, curl_off_t NowDownloaded,
+                                     curl_off_t TotalToUpload, curl_off_t NowUploaded)
+    {
+        if (http_abort_requests.load())
+            return 1; // aborts the transfer (CURLE_ABORTED_BY_CALLBACK)
+
+        if (ptr != nullptr)
+            return curl_float_progress_func(ptr, TotalToDownload, NowDownloaded, TotalToUpload, NowUploaded);
+
         return 0;
     }
 
@@ -92,7 +109,8 @@ namespace satdump
                                              std::string post_req, bool is_post, float *progress)
     {
         const int max_429_retries = 2; // plus the initial attempt
-        bool ret = 1;
+        // int, not bool: the return contract has three states (0 success, 1 retryable, 2 permanent).
+        int ret = 1;
 
         ensure_curl_global_init();
 
@@ -117,6 +135,10 @@ namespace satdump
             curl_easy_setopt(curl, CURLOPT_MAXREDIRS, (long)CURL_MAX_REDIRS);
             // Never let cURL use signals: this helper is called from worker threads.
             curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+            // Installed on every request, not only those that want a progress bar: the UI shutdown
+            // sets http_abort_requests so it does not have to wait out a stalled transfer.
+            curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+            curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_abortable_progress_func);
 
             curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error_buffer);
             curl_easy_setopt(curl, CURLOPT_USERAGENT, std::string((std::string) "GobDump/v" + satdump::SATDUMP_VERSION).c_str());
@@ -147,11 +169,8 @@ namespace satdump
             }
 
             if (progress != nullptr)
-            {
+                // The callback is already the abortable one, which forwards to this pointer.
                 curl_easy_setopt(curl, CURLOPT_XFERINFODATA, progress);
-                curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_float_progress_func);
-                curl_easy_setopt(curl, CURLOPT_NOPROGRESS, false);
-            }
 
             res = curl_easy_perform(curl);
 
@@ -169,7 +188,11 @@ namespace satdump
                     logger->error("curl_easy_perform() failed: %s", error_buffer);
                 else
                     logger->error("curl_easy_perform() failed: %s", curl_easy_strerror(res));
-                ret = 1;
+
+                // A transfer cancelled because the application is shutting down must not be retried:
+                // report it as permanent so every caller's retry loop stops at once. Otherwise the
+                // one-second sleeps between attempts outlast the shutdown watchdog.
+                ret = http_abort_requests.load() ? 2 : 1;
                 break; // transport error: not rate-limit related
             }
 
@@ -190,10 +213,26 @@ namespace satdump
             }
             else
             {
-                logger->error("HTTP request to %s failed with status %ld", url_str.c_str(), http_code);
+                // 4xx is the server saying "do not ask again like this". CelesTrak answers a repeat
+                // download inside the same 2-hour GP update window with 403, and firewalls IPs that
+                // accumulate 1000+ of them in a day - so retrying is actively harmful, and the body
+                // carries the explanation the user needs. 408/429 are the exceptions: those mean
+                // "later", not "never".
+                const bool permanent = http_code >= 400 && http_code < 500 &&
+                                       http_code != 408 && http_code != 429;
+                // 5xx is the server telling everyone to stop. CelesTrak asks for all queries to
+                // cease for at least 15 minutes so the service can recover, and a client that
+                // keeps asking prolongs the outage for every other user. Reported separately (3) so
+                // a caller running a batch can abort the whole batch instead of moving on.
+                const bool server_error = http_code >= 500 && http_code < 600;
+
+                logger->error("HTTP request to %s failed with status %ld%s", url_str.c_str(), http_code,
+                              permanent ? " (will not be retried)"
+                                        : (server_error ? " (server error - stop querying)" : ""));
                 if (!result.empty())
-                    logger->error("Response body starts with: %s", http_body_snippet(result).c_str());
-                ret = 1;
+                    logger->error("Server said: %s", http_body_snippet(result).c_str());
+
+                ret = permanent ? 2 : (server_error ? 3 : 1);
             }
             break;
         }

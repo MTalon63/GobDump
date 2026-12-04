@@ -96,21 +96,27 @@ namespace satdump
         logger->info(url_str);
         std::string result;
         int http_res = 1, trials = 0;
-        while (http_res == 1 && trials < 10)
+        while (trials < 10)
         {
-            if ((http_res = satdump::perform_http_request(url_str, result)) != 1)
+            http_res = satdump::perform_http_request(url_str, result);
+            if (http_res == 0)
             {
                 std::istringstream tle_stream(result);
                 success = parseTLEStream(tle_stream, new_registry) > 0;
+                if (success)
+                    break;
             }
             else
                 success = false;
+
+            // 4xx: the server refused and will keep refusing. Ten retries is exactly how an IP
+            // ends up on a firewall - celestrak keeps score of the 403s a client collects.
+            if (http_res == 2)
+                break;
+
             trials++;
-            if (!success)
-            {
-                std::this_thread::sleep_for(std::chrono::seconds(1));
-                logger->info("Failed getting TLEs. Retrying...");
-            }
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            logger->info("Failed getting TLEs. Retrying...");
         }
 
         if (!success)
@@ -131,21 +137,27 @@ namespace satdump
         logger->info(url_str);
         std::string result;
         int http_res = 1, trials = 0;
-        while (http_res == 1 && trials < 10)
+        while (trials < 10)
         {
-            if ((http_res = perform_http_request(url_str, result)) != 1)
+            http_res = perform_http_request(url_str, result);
+            if (http_res == 0)
             {
                 std::istringstream tle_stream(result);
                 success = parseTLEStream(tle_stream, new_registry) > 0;
+                if (success)
+                    break;
             }
             else
                 success = false;
+
+            // 4xx: the server refused and will keep refusing. Ten retries is exactly how an IP
+            // ends up on a firewall - celestrak keeps score of the 403s a client collects.
+            if (http_res == 2)
+                break;
+
             trials++;
-            if (!success)
-            {
-                std::this_thread::sleep_for(std::chrono::seconds(1));
-                logger->info("Failed getting TLEs. Retrying...");
-            }
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            logger->info("Failed getting TLEs. Retrying...");
         }
 
         if (!success)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nlohmann/json.hpp"
+#include "dll_export.h"
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -62,4 +63,11 @@ namespace satdump
         void init();
         ~DBHandler();
     };
+
+    // Copies settings.json, main.db and the newest logs into a directory with credential values
+    // replaced by "***", so the result can be attached to a bug report. GobDump keeps the EUMETSAT
+    // key/secret and the Space-Track login in these files in plain text, and a full main.db has
+    // already travelled inside a bug report once. out_dir receives the created directory and
+    // message a one-line summary or the error; returns false on failure.
+    SATDUMP_DLL bool makeSupportBundle(std::string &out_dir, std::string &message);
 } // namespace satdump

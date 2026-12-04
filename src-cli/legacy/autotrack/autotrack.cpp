@@ -6,6 +6,7 @@
 #include "core/config.h"
 #include "core/plugin.h"
 #include "utils/time.h"
+#include <cstdio>
 
 AutoTrackApp::AutoTrackApp(nlohmann::json settings, nlohmann::json parameters, std::string output_folder)
     : d_settings(settings), d_parameters(parameters), d_output_folder(output_folder)
@@ -129,7 +130,41 @@ AutoTrackApp::AutoTrackApp(nlohmann::json settings, nlohmann::json parameters, s
     double qth_lat = settings["qth"]["lat"];
     double qth_alt = settings["qth"]["alt"];
 
-    logger->trace("Using QTH %f %f Alt %f", qth_lon, qth_lat, qth_alt);
+    // That QTH governs: a headless station may point from somewhere other than the machine running
+    // the GUI. But 0, 0 is never usable, and a config exported before the position was entered
+    // leaves exactly that, so fall back to the saved position instead of pointing from null island.
+    if (qth_lat == 0.0 && qth_lon == 0.0)
+    {
+        double s_lon = satdump::satdump_cfg.getValueFromSatDumpGeneral<double>("qth_lon");
+        double s_lat = satdump::satdump_cfg.getValueFromSatDumpGeneral<double>("qth_lat");
+        double s_alt = satdump::satdump_cfg.getValueFromSatDumpGeneral<double>("qth_alt");
+
+        if (s_lat != 0.0 || s_lon != 0.0)
+        {
+            qth_lon = s_lon;
+            qth_lat = s_lat;
+            qth_alt = s_alt;
+            printf("QTH is 0, 0 in this config file - using the position saved in settings.json.\n");
+            logger->trace("QTH is 0, 0 in the config; using the one from settings instead");
+        }
+    }
+
+    // The coordinates go to the console only, never through the logger. A headless autotrack run
+    // needs to be able to confirm which QTH it is actually pointing from, but a station position is
+    // personal data and must not travel inside the log file that users attach to bug reports.
+    // The log keeps the non-identifying part: whether it was set at all.
+    if (qth_lat == 0.0 && qth_lon == 0.0)
+    {
+        printf("WARNING: QTH is 0, 0 both in this config file and in settings.json - pass predictions "
+               "and pointing will be wrong.\n");
+        logger->warn("QTH is not set (0, 0) in the config nor in settings - pass predictions and pointing "
+                     "will be wrong");
+    }
+    else
+    {
+        printf("Using QTH lon %.6f lat %.6f alt %.1f m\n", qth_lon, qth_lat, qth_alt);
+        logger->trace("QTH loaded from settings");
+    }
 
     // Init Obj Tracker & scheduler
     object_tracker.setQTH(qth_lon, qth_lat, qth_alt);
@@ -172,10 +207,36 @@ AutoTrackApp::AutoTrackApp(nlohmann::json settings, nlohmann::json parameters, s
     {
         try
         {
-            rotator_handler->set_settings(settings["tracking"]["rotator_cfg"]);
+            // The rotator endpoint may appear in three places; the GUI's own export writes the
+            // first one. This used to look only for "rotator_cfg", so a config produced by the
+            // GUI export was silently ignored and the handler fell back to its built-in default
+            // of 127.0.0.1:4533 (the catch below swallowed the resulting exception).
+            //   tracking.rotator_config.<handler_id>.{address,port}
+            //   tracking.rotator_config.{address,port}
+            //   tracking.rotator_cfg.{address,port}   (older spelling, still accepted)
+            nlohmann::json rotator_cfg;
+
+            if (settings["tracking"].contains("rotator_config"))
+            {
+                rotator_cfg = settings["tracking"]["rotator_config"];
+                if (rotator_cfg.contains(rotator_handler->get_id()))
+                    rotator_cfg = rotator_cfg[rotator_handler->get_id()];
+            }
+            else if (settings["tracking"].contains("rotator_cfg"))
+                rotator_cfg = settings["tracking"]["rotator_cfg"];
+
+            if (rotator_cfg.is_object())
+            {
+                rotator_handler->set_settings(rotator_cfg);
+                nlohmann::json applied = rotator_handler->get_settings();
+                logger->info("Rotator: %s:%d", applied["address"].get<std::string>().c_str(), applied["port"].get<int>());
+            }
+            else
+                logger->warn("No rotator_config found in tracking settings, using defaults");
         }
-        catch (std::exception &)
+        catch (std::exception &e)
         {
+            logger->error("Error applying rotator settings: %s", e.what());
         }
 
         rotator_handler->connect();
