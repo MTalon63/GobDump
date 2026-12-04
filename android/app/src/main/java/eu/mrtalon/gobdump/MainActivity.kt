@@ -187,6 +187,16 @@ class MainActivity : NativeActivity(), TextWatcher {
         return getApplicationInfo().nativeLibraryDir;
     }
 
+    // UHD is handed this through UHD_IMAGES_DIR. It sits in the app's external files
+    // directory so the firmware and FPGA images can be copied over USB/MTP.
+    public fun get_uhd_images_directory() : String {
+        val dir = java.io.File(getExternalFilesDir(null), "uhd_images");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir.absolutePath;
+    }
+
     public fun get_dpi() : Float {
         return getResources().getDisplayMetrics().density;
     }

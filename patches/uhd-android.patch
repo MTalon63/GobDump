@@ -1,0 +1,125 @@
+diff --git a/host/CMakeLists.txt b/host/CMakeLists.txt
+index 7b4b5e7..56c5498 100644
+--- a/host/CMakeLists.txt
++++ b/host/CMakeLists.txt
+@@ -321,7 +321,7 @@ set(UHD_BOOST_REQUIRED_COMPONENTS
+     filesystem
+     program_options
+     serialization
+-    #system Boost.System is used, but explicitly listing it causes errors on some systems.
++    system
+     thread
+     #unit_test_framework Boost.Test is used, but listing it here causes problems when 
+     #                    using static linking (the  Windows default).
+diff --git a/host/lib/include/uhdlib/usrp/common/ltc5594.hpp b/host/lib/include/uhdlib/usrp/common/ltc5594.hpp
+index 684fb17..d5192b3 100644
+--- a/host/lib/include/uhdlib/usrp/common/ltc5594.hpp
++++ b/host/lib/include/uhdlib/usrp/common/ltc5594.hpp
+@@ -9,6 +9,7 @@
+ #include <uhd/types/time_spec.hpp>
+ #include <functional>
+ #include <memory>
++#include <vector>
+ 
+ //! Control interface for an LTC5594 I/Q Demodulator
+ class ltc5594_iface
+diff --git a/host/lib/utils/pathslib.cpp b/host/lib/utils/pathslib.cpp
+index 04b6e52..9ce8ea2 100644
+--- a/host/lib/utils/pathslib.cpp
++++ b/host/lib/utils/pathslib.cpp
+@@ -11,6 +11,10 @@
+ #    include <windows.h>
+ #elif defined(__OpenBSD__)
+ #    include <glob.h>
++#elif defined(__ANDROID__)
++// bionic does not provide wordexp(3); see the fallback in path_expandvars().
++#    include <cctype>
++#    include <cstdlib>
+ #else
+ #    include <wordexp.h>
+ #endif
+@@ -40,6 +44,48 @@ std::string uhd::path_expandvars(const std::string& path)
+     }
+     globfree(&p);
+     return return_value;
++#elif defined(__ANDROID__)
++    // bionic has no wordexp(3). Expand a leading '~' and $VAR / ${VAR} by hand and
++    // leave anything else untouched, which covers the image and config paths UHD uses.
++    std::string out;
++    size_t i = 0;
++    if (!path.empty() && path[0] == '~') {
++        const char* home = std::getenv("HOME");
++        if (home != nullptr) {
++            out += home;
++            i = 1;
++        }
++    }
++    while (i < path.size()) {
++        if (path[i] != '$') {
++            out += path[i++];
++            continue;
++        }
++        size_t start = i + 1;
++        const bool braced = start < path.size() && path[start] == '{';
++        if (braced) {
++            ++start;
++        }
++        size_t end = start;
++        while (end < path.size()
++               && (std::isalnum(static_cast<unsigned char>(path[end])) || path[end] == '_')) {
++            ++end;
++        }
++        const std::string name = path.substr(start, end - start);
++        const char* value = name.empty() ? nullptr : std::getenv(name.c_str());
++        if (value != nullptr) {
++            out += value;
++            i = end;
++            if (braced && i < path.size() && path[i] == '}') {
++                ++i;
++            }
++        } else {
++            // Unknown variable: keep the literal text, as wordexp would report an error
++            // and the caller would fall back to the unexpanded path anyway.
++            out += path[i++];
++        }
++    }
++    return out;
+ #else
+     wordexp_t p;
+     std::string return_value;
+diff --git a/host/lib/utils/platform.cpp b/host/lib/utils/platform.cpp
+index e12f7ad..148aad3 100644
+--- a/host/lib/utils/platform.cpp
++++ b/host/lib/utils/platform.cpp
+@@ -10,6 +10,10 @@
+ #include <boost/functional/hash.hpp>
+ #ifdef UHD_PLATFORM_WIN32
+ #    include <windows.h>
++#elif defined(__ANDROID__)
++#    include <cstdio>
++#    include <cstdint>
++#    include <unistd.h>
+ #else
+ #    include <unistd.h>
+ #endif
+@@ -41,6 +45,20 @@ uint32_t get_host_id()
+         sizeof(szFileSysName));
+ 
+     return uint32_t(dwSerialNumber);
++#elif defined(__ANDROID__)
++    // bionic has no gethostid(). The host id only tags device addresses, so a hash of
++    // the kernel boot id is enough to distinguish hosts within one boot.
++    uint32_t hash = 0;
++    if (FILE* fp = std::fopen("/proc/sys/kernel/random/boot_id", "r")) {
++        char buf[64] = {};
++        if (std::fgets(buf, sizeof(buf), fp) != nullptr) {
++            for (const char* c = buf; *c != '\0' && *c != '\n'; ++c) {
++                hash = hash * 31u + static_cast<unsigned char>(*c);
++            }
++        }
++        std::fclose(fp);
++    }
++    return hash;
+ #else
+     return uint32_t(gethostid());
+ #endif

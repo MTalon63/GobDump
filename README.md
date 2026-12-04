@@ -436,6 +436,7 @@ The dependency scripts apply it automatically, so there is nothing extra to do:
 | Windows | `windows/build_deps.ps1` clones, patches and builds UHD |
 | macOS | `macOS/build_deps.sh` clones, patches and builds UHD |
 | Linux | built automatically by the first CMake configure (`linux/build_deps.sh` is run for you); disable with `-DGOBDUMP_AUTO_BUILD_DEPS=OFF` |
+| Android | `android/deps/build.sh` builds Boost and a patched UHD for `arm64-v8a` only |
 
 On Linux the patched UHD is built into `deps/` on the first configure (needs
 `libboost-all-dev libusb-1.0-0-dev python3-mako`; run `linux/build_deps.sh`
@@ -448,6 +449,19 @@ Firmware/FPGA images are not part of libuhd on any platform. Install the
 `uhd-host` package (Linux) or run `uhd_images_downloader` once, and UHD finds
 them in `/usr/share/uhd/images`; alternatively point the "UHD Images Path"
 setting in the SDR configuration at the directory that contains them.
+
+On Android there is no system-wide image directory. UHD is pointed at
+`Android/data/eu.mrtalon.gobdump/files/uhd_images` (reachable over MTP, or with
+`adb push usrp_b200_fw.hex b210_fpga.bin /sdcard/Android/data/eu.mrtalon.gobdump/files/uhd_images/`).
+Put the `usrp_b200_fw.hex` firmware and the FPGA image for your board there. Users
+of a cloned B210 (LibreSDR and friends) must copy their own FPGA image, since it
+differs from the genuine one.
+
+Android also has to be told to let the app use the device: the usual USB
+permission dialog appears the first time a USRP is probed, and the SDR list
+refreshes once permission is granted. Note that a phone acts as a USB 2.0 host
+in most cases, which limits B2xx streaming to roughly 8 Msamples/s, and a B210
+needs its own 6 V supply rather than bus power.
 
 #### BirriaSDR / MT7921AU hardware (Windows, Linux, macOS)
 

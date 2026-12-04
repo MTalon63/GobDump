@@ -252,3 +252,97 @@ build_hdf5 arm64-v8a
 build_hdf5 x86
 build_hdf5 x86_64
 rm -rf hdf5
+
+# LibUSB (static, for UHD; the app builds its own copy but UHD needs one to link against)
+build_libusb() {
+    echo "--- LibUSB $1"
+    case "$1" in
+        arm64-v8a) TRIPLE=aarch64-linux-android ;;
+        armeabi-v7a) TRIPLE=armv7a-linux-androideabi ;;
+        x86) TRIPLE=i686-linux-android ;;
+        x86_64) TRIPLE=x86_64-linux-android ;;
+    esac
+    NDK_BIN=$ANDROID_HOME/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64
+    OBJ_DIR=libusb-obj-$1
+    rm -rf $OBJ_DIR && mkdir -p $OBJ_DIR
+    for f in $(find libusb -name '*.c' -not -path '*/examples/*' -not -path '*/tests/*'); do
+        $NDK_BIN/bin/${TRIPLE}24-clang --sysroot=$NDK_BIN/sysroot -fPIC -O2 \
+            -Ilibusb -I$ANDROID_HOME/ndk/25.2.9519653/sources/android/native_app_glue \
+            -c $f -o $OBJ_DIR/$(echo $f | tr '/' '_').o
+    done
+    $NDK_BIN/bin/llvm-ar rcs $OUTPUT_DIR/$1/lib/libusb.a $OBJ_DIR/*.o
+    mkdir -p $OUTPUT_DIR/$1/include
+    cp libusb/libusb.h $OUTPUT_DIR/$1/include/
+    rm -rf $OBJ_DIR
+}
+
+# Boost, for UHD (arm64-v8a only)
+build_boost() {
+    echo "--- Boost $1"
+    cd boost
+    ./bootstrap.sh --with-libraries=thread,system,chrono,date_time,filesystem,program_options,serialization > /dev/null
+    NDK_BIN=$ANDROID_HOME/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64
+    cat > user-config.jam <<EOF
+using clang : : $NDK_BIN/bin/aarch64-linux-android24-clang++
+  : <compileflags>--sysroot=$NDK_BIN/sysroot <compileflags>-fPIC <compileflags>-std=c++17 <compileflags>-DANDROID ;
+EOF
+    ./b2 -j$(nproc) --user-config=user-config.jam toolset=clang target-os=android \
+        binary-format=elf abi=aapcs architecture=arm address-model=64 \
+        threading=multi link=static runtime-link=static variant=release \
+        --with-thread --with-chrono --with-date_time --with-filesystem \
+        --with-program_options --with-serialization --with-system \
+        --prefix=$OUTPUT_DIR/$1 install > /dev/null
+    cd ..
+}
+
+# UHD, for USRP/B2xx support (arm64-v8a only). Patched for Android, see
+# patches/uhd-android.patch. Boost must be built first.
+build_uhd() {
+    echo "--- UHD $1"
+    cd uhd
+    mkdir build
+    cd build
+    # bionic has no wordexp/gethostid and libc++ needs explicit includes; the patch
+    # in patches/ takes care of that, plus Boost::system which Boost's CMake config
+    # no longer implies.
+    PYTHONPATH=$PYTHONPATH:/usr/lib/python3/dist-packages cmake $(get_cmake_command $1) \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+        -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
+        -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+        -DCMAKE_DISABLE_FIND_PACKAGE_pybind11=ON \
+        -DCMAKE_PREFIX_PATH=$OUTPUT_DIR/$1 \
+        -DBoost_DIR=$OUTPUT_DIR/$1/lib/cmake/Boost-1.86.0 \
+        -DBoost_USE_STATIC_LIBS=ON -DBoost_USE_STATIC_RUNTIME=ON \
+        -DLIBUSB_INCLUDE_DIR=$PWD/../../libusb \
+        -DLIBUSB_LIBRARIES=$OUTPUT_DIR/$1/lib/libusb.a \
+        -DENABLE_USB=ON -DENABLE_B200=ON -DENABLE_STATIC_LIBS=ON \
+        -DENABLE_TESTS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_PYTHON_API=OFF \
+        -DENABLE_UTILS=OFF -DENABLE_DOXYGEN=OFF -DENABLE_MANUAL=OFF ..
+    ninja -j$(nproc) uhd_static
+    # 'ninja install' tries to link the utilities, which fails on Android (-lpthread);
+    # the app only needs the headers and the static library.
+    cp -r ../host/include/* $OUTPUT_DIR/$1/include/
+    # version.hpp and config.h are generated during the build
+    cp -r include/uhd/* $OUTPUT_DIR/$1/include/uhd/
+    cp include/config.h $OUTPUT_DIR/$1/include/
+    cp lib/libuhd.a $OUTPUT_DIR/$1/lib/
+    cd ..
+    rm -rf build
+    cd ..
+}
+
+# USRP support (arm64-v8a only): libusb and Boost are prerequisites for UHD
+git clone https://github.com/libusb/libusb --depth 1 -b v1.0.27
+build_libusb arm64-v8a
+rm -rf libusb
+
+wget -q https://archives.boost.io/release/1.86.0/source/boost_1_86_0.tar.bz2
+tar -xjf boost_1_86_0.tar.bz2 && mv boost_1_86_0 boost
+build_boost arm64-v8a
+rm -rf boost boost_1_86_0.tar.bz2
+
+git clone https://github.com/EttusResearch/uhd --depth 1 -b v4.10.0.0
+(cd uhd && patch -p1 < ../../patches/uhd-android.patch)
+build_uhd arm64-v8a
+rm -rf uhd
