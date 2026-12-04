@@ -444,7 +444,11 @@ On Linux the patched UHD is built into `deps/` on the first configure (needs
 manually to see its output). It is also installed into the package
 (`lib/gobdump`), so packaged builds always run the patched driver. Delete `deps/`
 to force a rebuild; pass `-DGOBDUMP_AUTO_BUILD_DEPS=OFF` to build against the
-system `libuhd` instead (hot-unplug safety is then not guaranteed).
+system `libuhd` instead (hot-unplug safety is then not guaranteed). To compare against a stock
+UHD, delete `deps/` and run the script with `GOBDUMP_UHD_NO_PATCH=1`, which
+builds the same version without the patch; the marker in `deps/.uhd-built`
+records which of the two is installed and the script refuses to reuse the wrong
+one.
 
 Firmware/FPGA images are not part of libuhd on any platform. Install the
 `uhd-host` package (Linux) or run `uhd_images_downloader` once, and UHD finds

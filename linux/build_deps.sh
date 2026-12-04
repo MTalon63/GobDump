@@ -25,9 +25,23 @@ else
     echo "BirriaSDR already built at $output_dir, skipping."
 fi
 
+if [ "${GOBDUMP_UHD_NO_PATCH:-0}" = "1" ]; then
+    UHD_VARIANT=vanilla
+else
+    UHD_VARIANT=patched
+fi
+
 if [ -f "$output_dir/.uhd-built" ]; then
-    echo "Patched UHD already built at $output_dir, skipping."
-    exit 0
+    BUILT_VARIANT="$(cat "$output_dir/.uhd-built" 2>/dev/null)"
+    # Older runs left the marker empty; those were all patched builds.
+    [ -z "$BUILT_VARIANT" ] && BUILT_VARIANT=patched
+    if [ "$BUILT_VARIANT" = "$UHD_VARIANT" ]; then
+        echo "A $UHD_VARIANT UHD is already built at $output_dir, skipping."
+        exit 0
+    fi
+    echo "error: $output_dir holds a $BUILT_VARIANT UHD but $UHD_VARIANT was requested." >&2
+    echo "       Delete $output_dir to rebuild (it also holds the other deps)." >&2
+    exit 1
 fi
 
 for tool in git cmake ninja; do
@@ -50,7 +64,9 @@ if [ ! -d uhd/.git ]; then
     git clone https://github.com/EttusResearch/uhd --depth 1 -b "$UHD_TAG" uhd
 fi
 
-if git -C uhd apply --check --ignore-whitespace -p1 "$PATCH_FILE" 2> /dev/null; then
+if [ "${GOBDUMP_UHD_NO_PATCH:-0}" = "1" ]; then
+    echo "GOBDUMP_UHD_NO_PATCH=1: building vanilla UHD, unplug safety is at your own risk"
+elif git -C uhd apply --check --ignore-whitespace -p1 "$PATCH_FILE" 2> /dev/null; then
     echo "Applying GobDump UHD hotplug patch..."
     git -C uhd apply --ignore-whitespace -p1 "$PATCH_FILE"
 elif ! git -C uhd apply --reverse --check --ignore-whitespace -p1 "$PATCH_FILE" 2> /dev/null; then
@@ -72,5 +88,5 @@ cmake -S uhd/host -B uhd/host/build -G Ninja \
 cmake --build uhd/host/build --parallel "$(nproc)"
 cmake --install uhd/host/build
 
-touch "$output_dir/.uhd-built"
+echo "$UHD_VARIANT" > "$output_dir/.uhd-built"
 echo "Patched UHD ($UHD_TAG) installed to $output_dir"
