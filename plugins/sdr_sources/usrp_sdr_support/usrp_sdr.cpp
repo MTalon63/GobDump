@@ -443,8 +443,14 @@ void USRPSource::stop()
         }
     }
 
-    usrp_streamer.reset();
-    usrp_device.reset();
+    // Never tear UHD down after a lost device: its USB teardown waits for the transfers that
+    // the yanked cable left in flight, gives up after 2 s and aborts the process. The handles
+    // are left to the process teardown instead - one leaked device per unplug.
+    if (!device_lost)
+    {
+        usrp_streamer.reset();
+        usrp_device.reset();
+    }
 
     if (device_lost)
         logger->error("USRP device disconnected. Reconnect it and press Start again.");
