@@ -2,8 +2,16 @@
 
 #include "logger.h"
 
+#include <atomic>
+
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <cerrno>
+#include <cstring>
 #endif
 #if defined(_WIN32) && !defined(__MINGW32__)
 #define SATDUMP_WIN32_THREADS 1
@@ -67,4 +75,23 @@ namespace satdump
             logger->error("Could not set thread priority!");
 #endif
     }
+    void setCurrentThreadNice(int nice)
+    {
+        if (nice == 0)
+            return;
+
+#ifdef SATDUMP_WIN32_THREADS
+        // Windows has no nice levels; map the sign onto a relative priority class.
+        const int prio = nice < 0 ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_BELOW_NORMAL;
+        if (SetThreadPriority(GetCurrentThread(), prio) == 0)
+            logger->warn("Could not set stream thread priority. Continuing at the default priority.");
+#else
+        static std::atomic<bool> warned{false};
+        const auto tid = static_cast<id_t>(syscall(SYS_gettid));
+        if (setpriority(PRIO_PROCESS, tid, nice) != 0 && !warned.exchange(true))
+            // Only report once: this runs for every module thread on every start.
+            logger->warn("Could not set stream thread priority to nice %d (%s). Continuing at the default priority.", nice, strerror(errno));
+#endif
+    }
+
 } // namespace satdump

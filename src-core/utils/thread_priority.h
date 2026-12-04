@@ -36,6 +36,18 @@ namespace satdump
     void setThreadPriority(std::thread &th, thread_priority_t priority);
 
     /**
+     * @brief Best-effort adjustment of the calling thread's nice level.
+     *
+     * Positive values lower the priority and are always permitted; negative values
+     * raise it and normally need privileges, which a normal Android app does not
+     * have. A refused request is logged once and otherwise ignored, so callers can
+     * use this unconditionally.
+     *
+     * @param nice nice level, 0 to leave the thread alone
+     */
+    void setCurrentThreadNice(int nice);
+
+    /**
      * @brief Set lowest possible thread priority
      * on the specified thread.
      *

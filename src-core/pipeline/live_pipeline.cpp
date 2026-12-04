@@ -3,10 +3,22 @@
 #include "logger.h"
 #include "pipeline/module.h"
 
+#include "core/config.h"
+#include "utils/thread_priority.h"
+
 namespace satdump
 {
     namespace pipeline
     {
+        // Nice level for the live DSP threads; read straight from the config so it can be
+        // changed without a restart of the pipeline code itself.
+        static int live_stream_nice()
+        {
+            return satdump::satdump_cfg.main_cfg.contains("advanced_settings")
+                       ? satdump::satdump_cfg.main_cfg["advanced_settings"].value("stream_thread_nice", 0)
+                       : 0;
+        }
+
         LivePipeline::LivePipeline(Pipeline pipeline, nlohmann::json parameters, std::string output_dir) : d_pipeline(pipeline), d_parameters(parameters), d_output_dir(output_dir) {}
 
         LivePipeline::~LivePipeline() {}
@@ -44,6 +56,7 @@ namespace satdump
 
         void LivePipeline::start(std::shared_ptr<dsp::stream<complex_t>> stream, ctpl::thread_pool &tp, bool server)
         {
+
             if (server) // Server mode
             {
                 if (d_pipeline.live_cfg.server_live.size() == 0)
@@ -68,6 +81,7 @@ namespace satdump
             module_futs.push_back(tp.push(
                 [=](int)
                 {
+                    setCurrentThreadNice(live_stream_nice());
                     logger->info("Start processing...");
                     modules[0]->process();
                 }));
@@ -84,7 +98,8 @@ namespace satdump
                 module_futs.push_back(tp.push(
                     [=](int)
                     {
-                        logger->info("Start processing...");
+                        setCurrentThreadNice(live_stream_nice());
+                    logger->info("Start processing...");
                         modules[i]->process();
                     }));
             }
@@ -101,7 +116,8 @@ namespace satdump
                 module_futs.push_back(tp.push(
                     [=](int)
                     {
-                        logger->info("Start processing...");
+                        setCurrentThreadNice(live_stream_nice());
+                    logger->info("Start processing...");
                         modules[num]->process();
                     }));
             }
@@ -132,7 +148,8 @@ namespace satdump
                 module_futs.push_back(tp.push(
                     [=](int)
                     {
-                        logger->info("Start processing...");
+                        setCurrentThreadNice(live_stream_nice());
+                    logger->info("Start processing...");
                         modules[i]->process();
                     }));
             }
@@ -149,7 +166,8 @@ namespace satdump
                 module_futs.push_back(tp.push(
                     [=](int)
                     {
-                        logger->info("Start processing...");
+                        setCurrentThreadNice(live_stream_nice());
+                    logger->info("Start processing...");
                         modules[num]->process();
                     }));
             }
