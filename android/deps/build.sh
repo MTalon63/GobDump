@@ -2,6 +2,7 @@
 set -e
 
 OUTPUT_DIR=$PWD/output
+DEPS_DIR=$PWD
 
 # Utils
 get_cmake_command() {
@@ -299,39 +300,42 @@ EOF
 # patches/uhd-android.patch. Boost must be built first.
 build_uhd() {
     echo "--- UHD $1 ($2)"
-    cd $2
-    mkdir build
-    cd build
-    # bionic has no wordexp/gethostid and libc++ needs explicit includes; the patch
-    # in patches/ takes care of that, plus Boost::system which Boost's CMake config
-    # no longer implies.
-    PYTHONPATH=$PYTHONPATH:/usr/lib/python3/dist-packages cmake $(get_cmake_command $1) \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
-        -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
-        -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
-        -DCMAKE_DISABLE_FIND_PACKAGE_pybind11=ON \
-        -DCMAKE_PREFIX_PATH=$OUTPUT_DIR/$1 \
-        -DBoost_DIR=$OUTPUT_DIR/$1/lib/cmake/Boost-1.86.0 \
-        -DBoost_USE_STATIC_LIBS=ON -DBoost_USE_STATIC_RUNTIME=ON \
-        -DLIBUSB_INCLUDE_DIR=$PWD/../../libusb \
-        -DLIBUSB_LIBRARIES=$OUTPUT_DIR/$1/lib/libusb.a \
-        -DENABLE_USB=ON -DENABLE_B200=ON -DENABLE_STATIC_LIBS=ON \
-        -DENABLE_TESTS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_PYTHON_API=OFF \
-        -DENABLE_UTILS=OFF -DENABLE_DOXYGEN=OFF -DENABLE_MANUAL=OFF ..
-    ninja -j$(nproc) uhd_static
-    # 'ninja install' tries to link the utilities, which fails on Android (-lpthread);
-    # the app only needs the headers and the static library.
-    cp -r ../host/include/* $OUTPUT_DIR/$1/include/
-    # version.hpp and config.hpp are generated during the build. UHD's own config.h
-    # must NOT be installed here: the shared include directory is on the compiler's
-    # include path for every dep, and libusb's '#include <config.h>' would pick it up
-    # instead of its own.
-    cp -r include/uhd/* $OUTPUT_DIR/$1/include/uhd/
-    cp lib/libuhd.a $OUTPUT_DIR/$1/lib/
-    cd ..
-    rm -rf build
-    cd ..
+    # Everything happens in a subshell so the caller's working directory survives, whatever path
+    # the source tree lives at (UHD_OC_SRC can be anywhere on disk).
+    (
+        cd "$2"
+        mkdir -p build
+        cd build
+        # bionic has no wordexp/gethostid and libc++ needs explicit includes; the patch
+        # in patches/ takes care of that, plus Boost::system which Boost's CMake config
+        # no longer implies.
+        PYTHONPATH=$PYTHONPATH:/usr/lib/python3/dist-packages cmake $(get_cmake_command $1) \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+            -DCMAKE_DISABLE_FIND_PACKAGE_pybind11=ON \
+            -DCMAKE_PREFIX_PATH=$OUTPUT_DIR/$1 \
+            -DBoost_DIR=$OUTPUT_DIR/$1/lib/cmake/Boost-1.86.0 \
+            -DBoost_USE_STATIC_LIBS=ON -DBoost_USE_STATIC_RUNTIME=ON \
+            -DLIBUSB_INCLUDE_DIR=$DEPS_DIR/libusb \
+            -DLIBUSB_LIBRARIES=$OUTPUT_DIR/$1/lib/libusb.a \
+            -DENABLE_USB=ON -DENABLE_B200=ON -DENABLE_STATIC_LIBS=ON \
+            -DENABLE_TESTS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_PYTHON_API=OFF \
+            -DENABLE_UTILS=OFF -DENABLE_DOXYGEN=OFF -DENABLE_MANUAL=OFF ../host
+        ninja -j$(nproc) uhd_static
+        # 'ninja install' tries to link the utilities, which fails on Android (-lpthread);
+        # the app only needs the headers and the static library.
+        cp -r ../host/include/* $OUTPUT_DIR/$1/include/
+        # version.hpp and config.hpp are generated during the build. UHD's own config.h
+        # must NOT be installed here: the shared include directory is on the compiler's
+        # include path for every dep, and libusb's '#include <config.h>' would pick it up
+        # instead of its own.
+        cp -r include/uhd/* $OUTPUT_DIR/$1/include/uhd/
+        cp lib/libuhd.a $OUTPUT_DIR/$1/lib/
+    )
+    rm -rf "$2/build"
 }
 
 # USRP support (arm64-v8a only): libusb and Boost are prerequisites for UHD
@@ -346,19 +350,35 @@ rm -rf boost boost_1_86_0.tar.bz2
 
 # uhd-oc: the B210 overclocking fork (sample rates up to 122.88 MSPS, FIR and RX
 # timing fixes above 100 MSPS). Based on UHD 4.9, so it takes its own patch set.
-# Pinned to the commit this was developed against: the fork is one author's branch and the
-# patches below are line-sensitive. Best effort - a server that refuses to serve the object must
-# not break the build, so it falls back to the branch head with a warning.
-UHD_OC_COMMIT=83d6440eaefbc5546057e0af57b30cc9be778ae6
-git clone https://github.com/MothMaux/uhd-oc --depth 1
-if [ "$(git -C uhd-oc rev-parse HEAD)" != "$UHD_OC_COMMIT" ]; then
-    git -C uhd-oc fetch --depth 1 origin "$UHD_OC_COMMIT" \
-        && git -C uhd-oc checkout -q "$UHD_OC_COMMIT" \
-        || echo "WARNING: could not check out uhd-oc $UHD_OC_COMMIT, building the branch head instead"
+#
+# Set UHD_OC_SRC to build against an existing checkout instead of cloning, e.g. a local port
+# carrying the same changes on a newer UHD base. The checkout is expected to have the bionic and
+# hotplug changes already applied; nothing is patched in that case.
+if [ -n "$UHD_OC_SRC" ]; then
+    echo "Using uhd-oc from $UHD_OC_SRC"
+    UHD_OC_DIR="$UHD_OC_SRC"
+    REMOVE_UHD_OC=0
+else
+    # Pinned to the commit this was developed against: the fork is one author's branch and the
+    # patches below are line-sensitive. Best effort - a server that refuses to serve the object
+    # must not break the build, so it falls back to the branch head with a warning.
+    UHD_OC_COMMIT=83d6440eaefbc5546057e0af57b30cc9be778ae6
+    git clone https://github.com/MothMaux/uhd-oc --depth 1
+    if [ "$(git -C uhd-oc rev-parse HEAD)" != "$UHD_OC_COMMIT" ]; then
+        git -C uhd-oc fetch --depth 1 origin "$UHD_OC_COMMIT" \
+            && git -C uhd-oc checkout -q "$UHD_OC_COMMIT" \
+            || echo "WARNING: could not check out uhd-oc $UHD_OC_COMMIT, building the branch head instead"
+    fi
+    # Two patches: the bionic fixes (wordexp/gethostid/Boost::system) and the B200 hotplug set,
+    # which applies to 4.9 as well - without it an unplugged board takes the process down.
+    (cd uhd-oc && patch -p1 --no-backup-if-mismatch < ../../patches/uhd-android-4.9.patch)
+    (cd uhd-oc && patch -p1 --no-backup-if-mismatch < ../../patches/uhd-4.10-b200-hotplug.patch)
+    UHD_OC_DIR=uhd-oc
+    REMOVE_UHD_OC=1
 fi
-# Two patches: the bionic fixes (wordexp/gethostid/Boost::system) and the B200 hotplug set,
-# which applies to 4.9 as well - without it an unplugged board takes the process down.
-(cd uhd-oc && patch -p1 --no-backup-if-mismatch < ../../patches/uhd-android-4.9.patch)
-(cd uhd-oc && patch -p1 --no-backup-if-mismatch < ../../patches/uhd-4.10-b200-hotplug.patch)
-build_uhd arm64-v8a uhd-oc
-rm -rf uhd-oc
+
+build_uhd arm64-v8a "$UHD_OC_DIR"
+
+if [ "$REMOVE_UHD_OC" = "1" ]; then
+    rm -rf uhd-oc
+fi

@@ -459,6 +459,11 @@ Devices and Ettus both warn about degraded performance and possible damage, and 
 genuine B210 is only stable to roughly 75 MSPS. The other platforms still build
 upstream UHD 4.10.
 
+To build against your own checkout - for example a port of that fork onto a newer
+UHD, with the bionic and hotplug changes already applied - set `UHD_OC_SRC` to its
+path when running `android/deps/build.sh`. The script then skips the clone and the
+patches and builds that tree.
+
 On Android there is no system-wide image directory. UHD is pointed at
 `Android/data/eu.mrtalon.gobdump/files/uhd_images` (reachable over MTP, or with
 `adb push usrp_b200_fw.hex b210_fpga.bin /sdcard/Android/data/eu.mrtalon.gobdump/files/uhd_images/`).
