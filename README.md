@@ -428,6 +428,7 @@ GobDump ships a patched UHD (4.10) for USRP support. The stock library aborts th
 whole process when a B2xx is unplugged, and cannot reliably reopen the device
 afterwards (upstream issue [#803](https://github.com/EttusResearch/uhd/issues/803)).
 The patch lives in [patches/uhd-4.10-b200-hotplug.patch](patches/uhd-4.10-b200-hotplug.patch).
+Despite the name it applies to UHD 4.9 as well, which is what the Android build uses.
 
 The dependency scripts apply it automatically, so there is nothing extra to do:
 

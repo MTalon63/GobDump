@@ -346,7 +346,19 @@ rm -rf boost boost_1_86_0.tar.bz2
 
 # uhd-oc: the B210 overclocking fork (sample rates up to 122.88 MSPS, FIR and RX
 # timing fixes above 100 MSPS). Based on UHD 4.9, so it takes its own patch set.
+# Pinned to the commit this was developed against: the fork is one author's branch and the
+# patches below are line-sensitive. Best effort - a server that refuses to serve the object must
+# not break the build, so it falls back to the branch head with a warning.
+UHD_OC_COMMIT=83d6440eaefbc5546057e0af57b30cc9be778ae6
 git clone https://github.com/MothMaux/uhd-oc --depth 1
-(cd uhd-oc && patch -p1 < ../../patches/uhd-android-4.9.patch)
+if [ "$(git -C uhd-oc rev-parse HEAD)" != "$UHD_OC_COMMIT" ]; then
+    git -C uhd-oc fetch --depth 1 origin "$UHD_OC_COMMIT" \
+        && git -C uhd-oc checkout -q "$UHD_OC_COMMIT" \
+        || echo "WARNING: could not check out uhd-oc $UHD_OC_COMMIT, building the branch head instead"
+fi
+# Two patches: the bionic fixes (wordexp/gethostid/Boost::system) and the B200 hotplug set,
+# which applies to 4.9 as well - without it an unplugged board takes the process down.
+(cd uhd-oc && patch -p1 --no-backup-if-mismatch < ../../patches/uhd-android-4.9.patch)
+(cd uhd-oc && patch -p1 --no-backup-if-mismatch < ../../patches/uhd-4.10-b200-hotplug.patch)
 build_uhd arm64-v8a uhd-oc
 rm -rf uhd-oc
