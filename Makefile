@@ -5,7 +5,8 @@ JOBS       ?=
 CMAKE_ARGS ?=
 
 # Plugins are off by default in CMake, but a normal dev build wants them.
-CMAKE_FLAGS := -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DPLUGINS_ALL=ON $(CMAKE_ARGS)
+CMAKE_FLAGS := -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DPLUGINS_ALL=ON -DCMAKE_COLOR_DIAGNOSTICS=ON $(CMAKE_ARGS)
+export NINJA_STATUS := $(shell printf '\033[36m[%%f/%%t]\033[0m ')
 
 ifeq ($(JOBS),)
 BUILD_FLAGS := --parallel
