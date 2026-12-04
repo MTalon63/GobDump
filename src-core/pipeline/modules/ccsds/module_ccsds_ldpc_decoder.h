@@ -81,6 +81,7 @@ namespace satdump
                 uint64_t hd_frames_dropped = 0;
                 uint64_t hd_frames_weak_fed = 0;
                 int hd_sync_fail_count = 0;
+                int hd_rot_miss = 0; // consecutive frames the ring rotation test rejected
                 // Acquisition chunk: >= 2 frames, so the phase is scored on two ASMs
                 // (8192 symbols = 3 frames at 8PSK, 4 at 16APSK).
                 static constexpr int HD_CHUNK_SYMS = 8192;
@@ -97,6 +98,18 @@ namespace satdump
                 float hd_asm_ref[8][64] = {};
                 float hd_asm_ref_sq[8] = {0};
                 int hd_fifo_bit_phase = 0; // bit phase (mod d_bits_per_sym) of hd_llr_fifo[0]
+                // Symbol ring: a slip is a symbol-domain event and a rotated demap is not
+                // a rotated LLR, so the rotation is re-decided from the raw ASM symbols
+                // of each frame before that frame's body is demapped.
+                static constexpr int HD_RING_SYMS = 16384;
+                int8_t *hd_ring = nullptr;
+                long long hd_ring_total = 0;
+                int8_t *hd_frame_sym = nullptr;
+                int8_t *hd_frame_llr = nullptr;
+                void hd_ring_push(const int8_t *sym, int n);
+                bool hd_ring_copy(long long idx, int n, int8_t *out);
+                int hd_pick_rotation(long long sym0, int &conj_out, float &score_out);
+                bool hd_demap_frame(long long sym0, int phase, bool conj, int8_t *out);
                 bool d_conjugate = false;
                 std::unique_ptr<dsp::constellation_t> hd_constellation;
 

@@ -181,6 +181,13 @@ namespace satdump
                     hd_fifo_cap = d_bits_per_sym * HD_CHUNK_SYMS + d_ldpc_frame_size + 512;
                     hd_llr_fifo = new int8_t[hd_fifo_cap]();
 
+                    if (d_constellation == dsp::APSK16_CCSDS)
+                    {
+                        hd_ring = new int8_t[2 * HD_RING_SYMS]();
+                        hd_frame_sym = new int8_t[2 * (d_ldpc_frame_size / d_bits_per_sym)]();
+                        hd_frame_llr = new int8_t[d_ldpc_frame_size]();
+                    }
+
                     for (int p = 0; p < d_num_phases; p++)
                     {
                         float a = p * (2.0f * 3.14159265358979323846f / (float)d_num_phases);
@@ -275,6 +282,9 @@ namespace satdump
                 delete[] hd_sym_buffer;
                 delete[] hd_llr_buffer;
                 delete[] hd_llr_fifo;
+                delete[] hd_ring;
+                delete[] hd_frame_sym;
+                delete[] hd_frame_llr;
             }
 
             void CCSDSLDPCDecoderModule::process()
@@ -730,6 +740,77 @@ namespace satdump
                 return pos >= 0;
             }
 
+            void CCSDSLDPCDecoderModule::hd_ring_push(const int8_t *sym, int n)
+            {
+                if (hd_ring == nullptr || n <= 0)
+                    return;
+                for (int i = 0; i < n; i++)
+                {
+                    const long long k = (hd_ring_total + i) % HD_RING_SYMS;
+                    hd_ring[2 * k + 0] = sym[2 * i + 0];
+                    hd_ring[2 * k + 1] = sym[2 * i + 1];
+                }
+                hd_ring_total += n;
+            }
+
+            bool CCSDSLDPCDecoderModule::hd_ring_copy(long long idx, int n, int8_t *out)
+            {
+                if (hd_ring == nullptr || idx < 0 || n <= 0 || idx + n > hd_ring_total)
+                    return false;
+                if (hd_ring_total - idx > HD_RING_SYMS) // already overwritten
+                    return false;
+                for (int i = 0; i < n; i++)
+                {
+                    const long long k = (idx + i) % HD_RING_SYMS;
+                    out[2 * i + 0] = hd_ring[2 * k + 0];
+                    out[2 * i + 1] = hd_ring[2 * k + 1];
+                }
+                return true;
+            }
+
+            bool CCSDSLDPCDecoderModule::hd_demap_frame(long long sym0, int phase, bool conj, int8_t *out)
+            {
+                const int nsym = d_ldpc_frame_size / d_bits_per_sym;
+                if (hd_frame_sym == nullptr || !hd_ring_copy(sym0, nsym, hd_frame_sym))
+                    return false;
+                demap_higher_order(hd_frame_sym, nsym, phase, conj, out);
+                return true;
+            }
+
+            int CCSDSLDPCDecoderModule::hd_pick_rotation(long long sym0, int &conj_out, float &score_out)
+            {
+                const int nbits = (int)hd_asm_bits.size();
+                const int nsym = (nbits + d_bits_per_sym - 1) / d_bits_per_sym;
+                static thread_local std::vector<int8_t> sym, llr;
+                if ((int)sym.size() < 2 * nsym)
+                    sym.resize(2 * nsym);
+                if ((int)llr.size() < nbits)
+                    llr.resize(nbits);
+                if (!hd_ring_copy(sym0, nsym, sym.data()))
+                    return -1;
+
+                int best_p = -1, best_c = 0;
+                float best = -1e9f;
+                for (int p = 0; p < d_num_phases; p++)
+                {
+                    for (int c = 0; c < 2; c++)
+                    {
+                        demap_higher_order(sym.data(), nsym, p, c == 1, llr.data());
+                        float raw;
+                        const float corr = correlate_asm(llr.data(), 0, nbits, hd_asm_ref[0], hd_asm_ref_sq[0], raw);
+                        if (corr > best)
+                        {
+                            best = corr;
+                            best_p = p;
+                            best_c = c;
+                        }
+                    }
+                }
+                conj_out = best_c;
+                score_out = best;
+                return best_p;
+            }
+
             void CCSDSLDPCDecoderModule::process_higher_order()
             {
                 const int chunk_bits = d_bits_per_sym * HD_CHUNK_SYMS;
@@ -745,6 +826,7 @@ namespace satdump
                         const size_t got = read_data((uint8_t *)hd_sym_buffer, HD_CHUNK_SYMS * 2);
                         if (got < 2)
                             break; // end of file: go drain what is already in the FIFO
+                        hd_ring_push(hd_sym_buffer, (int)(got / 2));
 
                         // Take npwr here, where the FIFO resets: ref and LLRs share a shape.
                         if (d_llr_noise_cal && d_mer_valid)
@@ -874,6 +956,7 @@ namespace satdump
                         if (got < 2)
                             break;
                         const int nsyms = (int)(got / 2);
+                        hd_ring_push(hd_sym_buffer, nsyms);
                         demap_higher_order(hd_sym_buffer, nsyms, d_current_phase, d_conjugate, hd_llr_buffer);
                         hd_append_llrs(hd_llr_buffer, nsyms * d_bits_per_sym);
 
@@ -927,6 +1010,48 @@ namespace satdump
                             }
                         }
                         continue;
+                    }
+
+                    // Steady state: the grid is known, so decide the rotation from this
+                    // frame's own ASM and demap the body from the ring. The FIFO holds LLRs
+                    // demapped with the previous rotation, and a rotated demap is not a
+                    // rotated LLR, so those cannot be reused after a slip.
+                    if (hd_ring != nullptr && hd_grid_ok && hd_fifo_bit_phase == 0 && hd_fifo_len >= d_ldpc_frame_size)
+                    {
+                        const long long sym0 = hd_ring_total - hd_fifo_len / d_bits_per_sym;
+                        int rconj = 0;
+                        float rscore = 0;
+                        const int rphase = hd_pick_rotation(sym0, rconj, rscore);
+                        if (rphase >= 0 && rscore >= 0.55f)
+                        {
+                            if (rphase != d_current_phase || (rconj == 1) != d_conjugate)
+                                logger->info("LDPC %s rotation %d/%d -> %d/%d (ASM %.2f), frame kept",
+                                             d_constellation_str.c_str(), d_current_phase, d_conjugate, rphase, rconj, rscore);
+                            d_current_phase = rphase;
+                            d_conjugate = (rconj == 1);
+                            hd_demap_frame(sym0, rphase, rconj == 1, hd_frame_llr);
+                            feed_frame(hd_frame_llr);
+                            hd_frames_fed++;
+                            hd_rot_miss = 0;
+                            correlator_bad_count = 0;
+                            correlator_good_count++;
+                            if (!correlator_locked && correlator_good_count >= correlator_lock_after)
+                            {
+                                correlator_locked = true;
+                                logger->info("LDPC %s locked (phase %d/%d, %s)", d_constellation_str.c_str(), d_current_phase,
+                                             d_num_phases, d_conjugate ? "conjugated" : "normal");
+                            }
+                            memmove(hd_llr_fifo, &hd_llr_fifo[d_ldpc_frame_size], hd_fifo_len - d_ldpc_frame_size);
+                            hd_fifo_len -= d_ldpc_frame_size;
+                            continue;
+                        }
+                        else if (++hd_rot_miss >= 5)
+                        {
+                            // Not a rotation: hand back to the LLR-domain search.
+                            hd_rot_miss = 0;
+                            hd_grid_ok = false;
+                            correlator_bad_count = 0;
+                        }
                     }
 
                     if (hd_syncing)
@@ -1059,6 +1184,8 @@ namespace satdump
                         avg_mer = 0;
                         mer_estimator.reset();
                         d_mer_settle = 2;
+                        d_mer_updates = 0; // the cold estimate is several dB off; do not use it
+                        d_mer_valid = false;
                         continue;
                     }
 
