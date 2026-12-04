@@ -20,6 +20,7 @@ libnng-dev
 libomp-dev
 libpng-dev
 librtlsdr-dev
+libsecret-1-dev
 libsqlite3-dev
 libtiff-dev
 libuhd-dev

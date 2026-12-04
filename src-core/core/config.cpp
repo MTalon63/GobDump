@@ -1,5 +1,6 @@
 #define SATDUMP_DLL_EXPORT 1
 #include "config.h"
+#include "core/credentials.h"
 #include "logger.h"
 #include "nlohmann/json_utils.h"
 #include <filesystem>
@@ -116,6 +117,42 @@ namespace satdump
             saveUser();
     }
 
+    // Secrets that live in the OS keyring: the config file only ever sees creds::marker().
+    static const char *secret_general_keys[] = {"tle_space_track_password"};
+
+    static bool expandSecrets(nlohmann::ordered_json &cfg, const nlohmann::ordered_json &defaults)
+    {
+        bool any_migrated = false;
+        for (const char *key : secret_general_keys)
+        {
+            if (!cfg.contains("satdump_general") || !cfg["satdump_general"].is_object())
+                return any_migrated;
+            auto &section = cfg["satdump_general"];
+            if (!section.contains(key) || !section[key].is_object() || !section[key].contains("value") || !section[key]["value"].is_string())
+                continue;
+            // Still the shipped placeholder ("yourpassword") - not a credential, keep it out of the keyring.
+            if (defaults["satdump_general"].contains(key) && section[key]["value"] == defaults["satdump_general"][key]["value"])
+                continue;
+            bool migrated = false;
+            section[key]["value"] = creds::expand(key, section[key]["value"].get<std::string>(), &migrated);
+            any_migrated = any_migrated || migrated;
+        }
+        return any_migrated;
+    }
+
+    static void collapseSecrets(nlohmann::ordered_json &diff)
+    {
+        for (const char *key : secret_general_keys)
+        {
+            if (!diff.contains("satdump_general") || !diff["satdump_general"].is_object())
+                return;
+            auto &section = diff["satdump_general"];
+            if (!section.contains(key) || !section[key].is_object() || !section[key].contains("value") || !section[key]["value"].is_string())
+                continue;
+            section[key]["value"] = creds::collapse(key, section[key]["value"].get<std::string>());
+        }
+    }
+
     void SatDumpConfigHandler::load(std::string path, std::string user_path)
     {
         if (!std::filesystem::exists(path))
@@ -146,6 +183,10 @@ namespace satdump
             nlohmann::ordered_json diff_json = loadJsonFile(final_path);
             main_cfg = merge_json_diffs(default_cfg, diff_json);
             user_cfg_path = final_path;
+
+            // Plaintext left by an older build: move it into the keyring and rewrite the file.
+            if (expandSecrets(main_cfg, default_cfg))
+                saveUser();
         }
         else
         {
@@ -159,6 +200,7 @@ namespace satdump
     void SatDumpConfigHandler::saveUser()
     {
         nlohmann::ordered_json diff_json = perform_json_diff(default_cfg, main_cfg); // Get diff between user settings and the master CFG
+        collapseSecrets(diff_json);
 
         try
         {

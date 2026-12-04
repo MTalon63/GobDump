@@ -50,6 +50,7 @@ ingredients:
     - libpng16-16
     - libnng1
     - librtlsdr0
+    - libsecret-1-0
     - libhackrf0
     - libairspy0
     - libairspyhf1

@@ -16,6 +16,7 @@ libopengl0
 libpng16-16
 libportaudiocpp0
 librtlsdr0
+libsecret-1-0
 libsqlite3-0
 libtiff6
 libuhd4.8.0
