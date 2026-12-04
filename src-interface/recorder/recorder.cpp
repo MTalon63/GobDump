@@ -246,6 +246,11 @@ namespace satdump
 
     RecorderApplication::~RecorderApplication()
     {
+        // A probe or open may still be in flight (it can be sitting in a permission
+        // dialog); joining is required, otherwise the thread outlives the object.
+        if (sdr_worker.joinable())
+            sdr_worker.join();
+
         for (uint64_t id : event_handler_ids)
             eventBus->unregister_handler(id);
         event_handler_ids.clear();
@@ -276,8 +281,141 @@ namespace satdump
             delete constellation_debug;
     }
 
+    // Runs the blocking part of enumeration on a worker, so a slow USB probe (or a
+    // permission dialog waiting for the user) never stalls the frame loop.
+    void RecorderApplication::start_sdr_probe()
+    {
+        if (sdr_worker_state.load() != 0)
+            return; // one at a time; a probe or open is already in flight
+
+        if (sdr_worker.joinable())
+            sdr_worker.join();
+
+        sdr_worker_state = 1;
+        sdr_worker = std::thread([this]() {
+            try
+            {
+                auto probed = dsp::getAllAvailableSources();
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_sources = std::move(probed);
+                sdr_worker_error.clear();
+            }
+            catch (std::exception &e)
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_error = e.what();
+            }
+            sdr_worker_state = 2;
+        });
+    }
+
+    void RecorderApplication::start_sdr_open(int id)
+    {
+        if (sdr_worker_state.load() != 0 || id < 0 || id >= (int)sources.size())
+            return;
+
+        if (sdr_worker.joinable())
+            sdr_worker.join();
+
+        const dsp::SourceDescriptor descriptor = sources[id];
+        sdr_worker_state = 3;
+        sdr_worker = std::thread([this, descriptor]() {
+            try
+            {
+                auto opened = getSourceFromDescriptor(descriptor);
+                opened->open();
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_source = opened;
+                sdr_worker_error.clear();
+            }
+            catch (std::runtime_error &e)
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_source.reset();
+                sdr_worker_error = e.what();
+            }
+            sdr_worker_state = 4;
+        });
+    }
+
+    // Picks up a finished probe or open on the UI thread and applies it.
+    void RecorderApplication::poll_sdr_worker()
+    {
+        const int state = sdr_worker_state.load();
+
+        if (state == 2)
+        {
+            std::vector<dsp::SourceDescriptor> probed;
+            std::string err;
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                probed = std::move(sdr_worker_sources);
+                err = sdr_worker_error;
+            }
+            if (sdr_worker.joinable())
+                sdr_worker.join();
+            sdr_worker_state = 0;
+
+            if (!err.empty())
+            {
+                logger->error("Could not enumerate SDRs: %s", err.c_str());
+                return;
+            }
+
+            sources = std::move(probed);
+
+            sdr_select_string.clear();
+            for (dsp::SourceDescriptor src : sources)
+            {
+                logger->debug("Device " + src.name);
+                sdr_select_string += src.name + '\0';
+            }
+
+            // Re-select the SDR last used so a hot-plug refresh keeps the user's device.
+            auto dcfg = db->get_user_json("recorder_sdr_settings");
+            if (dcfg.contains("last_used_sdr"))
+            {
+                std::string last_used_sdr = dcfg["last_used_sdr"].get<std::string>();
+                for (int i = 0; i < (int)sources.size(); i++)
+                    if (sources[i].name == last_used_sdr)
+                        sdr_select_id = i;
+            }
+
+            while (sdr_select_id >= (int)sources.size())
+                sdr_select_id--;
+            if (sdr_select_id < 0 && !sources.empty())
+                sdr_select_id = 0;
+        }
+        else if (state == 4)
+        {
+            std::shared_ptr<dsp::DSPSampleSource> opened;
+            std::string err;
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                opened = std::move(sdr_worker_source);
+                err = sdr_worker_error;
+            }
+            if (sdr_worker.joinable())
+                sdr_worker.join();
+            sdr_worker_state = 0;
+
+            if (!opened)
+            {
+                sdr_error.set_message(style::theme.red, _("Could not open device!"));
+                logger->error("Could not open device! %s", err.c_str());
+                return;
+            }
+
+            source_ptr = std::move(opened);
+            set_frequency(frequency_hz);
+            try_load_sdr_settings();
+        }
+    }
+
     void RecorderApplication::drawMenu()
     {
+        poll_sdr_worker();
+
         bool assume_started = is_started;
         if (ImGui::CollapsingHeader(_("Source"), tracking_started_cli ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen))
         {
@@ -286,69 +424,17 @@ namespace satdump
                 style::beginDisabled();
             if (ImGui::Combo("##Source", &sdr_select_id, sdr_select_string.c_str()))
             {
-                // Try to open a device, if it doesn't work, we re-open a device we can
-                try
-                {
-                    source_ptr.reset();
-                    source_ptr = getSourceFromDescriptor(sources[sdr_select_id]);
-                    source_ptr->open();
-                }
-                catch (std::runtime_error &e)
-                {
-                    logger->error("Could not open device! %s", e.what());
-
-                    for (int i = 0; i < (int)sources.size(); i++)
-                    {
-                        try
-                        {
-                            source_ptr.reset();
-                            source_ptr = dsp::getSourceFromDescriptor(sources[i]);
-                            source_ptr->open();
-                            sdr_select_id = i;
-                            break;
-                        }
-                        catch (std::runtime_error &e)
-                        {
-                            logger->error(e.what());
-                        }
-                    }
-                }
-
-                set_frequency(frequency_hz);
-                try_load_sdr_settings();
+                // Opening has to happen off the frame loop: it talks to the hardware, and
+                // on Android libusb blocks in a USB permission dialog until it is answered.
+                start_sdr_open(sdr_select_id);
             }
             ImGui::SameLine();
             // Refresh on button press, or when the Android USB-permission callback flagged it (the
             // one-shot flag is cleared here via exchange, so it triggers exactly once).
             if (ImGui::Button(u8" \uead2 ") || (!assume_started && refresh_sdr_sources_requested.exchange(false)))
             {
-                sources = dsp::getAllAvailableSources();
-
-                sdr_select_string.clear();
-                for (dsp::SourceDescriptor src : sources)
-                {
-                    logger->debug("Device " + src.name);
-                    sdr_select_string += src.name + '\0';
-                }
-
-                // Re-select the SDR last used so a hot-plug refresh keeps the user's device.
-                auto dcfg = db->get_user_json("recorder_sdr_settings");
-                if (dcfg.contains("last_used_sdr"))
-                {
-                    std::string last_used_sdr = dcfg["last_used_sdr"].get<std::string>();
-                    for (int i = 0; i < (int)sources.size(); i++)
-                        if (sources[i].name == last_used_sdr)
-                            sdr_select_id = i;
-                }
-
-                while (sdr_select_id >= (int)sources.size())
-                    sdr_select_id--;
-
-                source_ptr.reset();
-                source_ptr = getSourceFromDescriptor(sources[sdr_select_id]);
-                source_ptr->open();
-                set_frequency(frequency_hz);
-                try_load_sdr_settings();
+                // Same reason: enumeration probes every plugin and blocks on the hardware.
+                start_sdr_probe();
             }
             /*
             if (ImGui::IsItemHovered())

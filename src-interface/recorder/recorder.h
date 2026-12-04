@@ -18,6 +18,10 @@
 
 #include "common/widgets/pipeline_selector.h"
 #include "init.h"
+
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include "pipeline/live_pipeline.h"
 
 #include "tracking/tracking_widget.h"
@@ -151,6 +155,21 @@ namespace satdump
 
         int sdr_select_id = -1;
         std::string sdr_select_string;
+
+        // Enumerating and opening an SDR talks to the hardware, and on Android libusb
+        // pops a USB permission dialog and blocks until it is answered. Both therefore
+        // run on a worker thread and the UI only ever picks up the finished result;
+        // doing either inline stalls the frame loop long enough to be killed by ANR.
+        std::thread sdr_worker;
+        std::mutex sdr_worker_mtx;
+        std::atomic<int> sdr_worker_state{0}; // 0 idle, 1 running probe, 2 probe done, 3 running open, 4 open done
+        std::vector<dsp::SourceDescriptor> sdr_worker_sources;
+        std::shared_ptr<dsp::DSPSampleSource> sdr_worker_source;
+        std::string sdr_worker_error;
+
+        void start_sdr_probe();
+        void start_sdr_open(int id);
+        void poll_sdr_worker();
 
         bool processing_modules_floating_windows = false;
         int remaining_disk_space_time = 0;
