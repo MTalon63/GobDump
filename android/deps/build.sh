@@ -298,8 +298,8 @@ EOF
 # UHD, for USRP/B2xx support (arm64-v8a only). Patched for Android, see
 # patches/uhd-android.patch. Boost must be built first.
 build_uhd() {
-    echo "--- UHD $1"
-    cd uhd
+    echo "--- UHD $1 ($2)"
+    cd $2
     mkdir build
     cd build
     # bionic has no wordexp/gethostid and libc++ needs explicit includes; the patch
@@ -344,7 +344,9 @@ tar -xjf boost_1_86_0.tar.bz2 && mv boost_1_86_0 boost
 build_boost arm64-v8a
 rm -rf boost boost_1_86_0.tar.bz2
 
-git clone https://github.com/EttusResearch/uhd --depth 1 -b v4.10.0.0
-(cd uhd && patch -p1 < ../../patches/uhd-android.patch)
-build_uhd arm64-v8a
-rm -rf uhd
+# uhd-oc: the B210 overclocking fork (sample rates up to 122.88 MSPS, FIR and RX
+# timing fixes above 100 MSPS). Based on UHD 4.9, so it takes its own patch set.
+git clone https://github.com/MothMaux/uhd-oc --depth 1
+(cd uhd-oc && patch -p1 < ../../patches/uhd-android-4.9.patch)
+build_uhd arm64-v8a uhd-oc
+rm -rf uhd-oc

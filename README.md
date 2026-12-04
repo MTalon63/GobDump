@@ -436,7 +436,7 @@ The dependency scripts apply it automatically, so there is nothing extra to do:
 | Windows | `windows/build_deps.ps1` clones, patches and builds UHD |
 | macOS | `macOS/build_deps.sh` clones, patches and builds UHD |
 | Linux | built automatically by the first CMake configure (`linux/build_deps.sh` is run for you); disable with `-DGOBDUMP_AUTO_BUILD_DEPS=OFF` |
-| Android | `android/deps/build.sh` builds Boost and a patched UHD for `arm64-v8a` only |
+| Android | `android/deps/build.sh` builds Boost and [uhd-oc](https://github.com/MothMaux/uhd-oc) for `arm64-v8a` only |
 
 On Linux the patched UHD is built into `deps/` on the first configure (needs
 `libboost-all-dev libusb-1.0-0-dev python3-mako`; run `linux/build_deps.sh`
@@ -449,6 +449,14 @@ Firmware/FPGA images are not part of libuhd on any platform. Install the
 `uhd-host` package (Linux) or run `uhd_images_downloader` once, and UHD finds
 them in `/usr/share/uhd/images`; alternatively point the "UHD Images Path"
 setting in the SDR configuration at the directory that contains them.
+
+Android uses [uhd-oc](https://github.com/MothMaux/uhd-oc), a B210 fork of UHD 4.9 whose
+AD9361 driver allows clocks up to 122.88 MSPS (it was developed and tested on a
+LibreSDR clone). That is what makes the higher sample rates reachable over USB 3;
+Ettus caps the AD9361 well below that. Overclocking is at your own risk - Analog
+Devices and Ettus both warn about degraded performance and possible damage, and the
+genuine B210 is only stable to roughly 75 MSPS. The other platforms still build
+upstream UHD 4.10.
 
 On Android there is no system-wide image directory. UHD is pointed at
 `Android/data/eu.mrtalon.gobdump/files/uhd_images` (reachable over MTP, or with
