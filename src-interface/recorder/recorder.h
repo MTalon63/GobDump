@@ -166,6 +166,10 @@ namespace satdump
         std::vector<dsp::SourceDescriptor> sdr_worker_sources;
         std::shared_ptr<dsp::DSPSampleSource> sdr_worker_source;
         std::string sdr_worker_error;
+        std::string sdr_worker_name;
+        std::string sdr_wanted_name;
+        std::string sdr_opened_name;
+        bool sdr_auto_open_pending = false;
 
         void start_sdr_probe();
         void start_sdr_open(int id);

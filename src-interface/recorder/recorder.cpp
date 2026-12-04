@@ -326,6 +326,7 @@ namespace satdump
                 opened->open();
                 std::lock_guard<std::mutex> lock(sdr_worker_mtx);
                 sdr_worker_source = opened;
+                sdr_worker_name = descriptor.name;
                 sdr_worker_error.clear();
             }
             catch (std::runtime_error &e)
@@ -373,18 +374,28 @@ namespace satdump
 
             // Re-select the SDR last used so a hot-plug refresh keeps the user's device.
             auto dcfg = db->get_user_json("recorder_sdr_settings");
-            if (dcfg.contains("last_used_sdr"))
-            {
-                std::string last_used_sdr = dcfg["last_used_sdr"].get<std::string>();
+            if (sdr_wanted_name.empty() && dcfg.contains("last_used_sdr"))
+                sdr_wanted_name = dcfg["last_used_sdr"].get<std::string>();
+
+            // UHD only reports a B2xx once the FX3 firmware has been loaded, so the board is
+            // missing from the first enumeration and turns up in a later one, under the same
+            // name. Keep the wanted name rather than settling for whatever sits at index 0 -
+            // that fallback is what made a first open land on "File Source" and load no FPGA.
+            if (!sdr_wanted_name.empty())
                 for (int i = 0; i < (int)sources.size(); i++)
-                    if (sources[i].name == last_used_sdr)
+                    if (sources[i].name == sdr_wanted_name)
                         sdr_select_id = i;
-            }
 
             while (sdr_select_id >= (int)sources.size())
                 sdr_select_id--;
             if (sdr_select_id < 0 && !sources.empty())
                 sdr_select_id = 0;
+
+            // The selection does not fire the combo's change event, so nothing would open
+            // it - and opening is what loads the firmware and FPGA image. Re-open whenever
+            // the selection is not the device that is already open, which also covers the
+            // board appearing a few seconds after the first enumeration.
+            sdr_auto_open_pending = !sources.empty() && sources[sdr_select_id].name != sdr_opened_name;
         }
         else if (state == 4)
         {
@@ -406,6 +417,7 @@ namespace satdump
                 return;
             }
 
+            sdr_opened_name = sdr_worker_name;
             source_ptr = std::move(opened);
             set_frequency(frequency_hz);
             try_load_sdr_settings();
@@ -416,6 +428,12 @@ namespace satdump
     {
         poll_sdr_worker();
 
+        if (sdr_auto_open_pending && !source_ptr && sdr_worker_state.load() == 0)
+        {
+            sdr_auto_open_pending = false;
+            start_sdr_open(sdr_select_id);
+        }
+
         bool assume_started = is_started;
         if (ImGui::CollapsingHeader(_("Source"), tracking_started_cli ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen))
         {
@@ -424,6 +442,7 @@ namespace satdump
                 style::beginDisabled();
             if (ImGui::Combo("##Source", &sdr_select_id, sdr_select_string.c_str()))
             {
+                sdr_wanted_name = (sdr_select_id >= 0 && sdr_select_id < (int)sources.size()) ? sources[sdr_select_id].name : "";
                 // Opening has to happen off the frame loop: it talks to the hardware, and
                 // on Android libusb blocks in a USB permission dialog until it is answered.
                 start_sdr_open(sdr_select_id);
