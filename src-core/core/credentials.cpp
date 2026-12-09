@@ -168,15 +168,9 @@ namespace satdump
 #elif defined(CREDS_HAVE_LIBSECRET)
         static const SecretSchema *schema()
         {
-            static const SecretSchema s = {
-                "org.gobdump.Credentials",
-                SECRET_SCHEMA_NONE,
-                {
-                    {"id", SECRET_SCHEMA_ATTRIBUTE_STRING},
-                    {nullptr, 0},
-                },
-            };
-            return &s;
+            static SecretSchema *s = secret_schema_new("org.gobdump.Credentials", SECRET_SCHEMA_NONE,
+                                                       "id", SECRET_SCHEMA_ATTRIBUTE_STRING, nullptr);
+            return s;
         }
 
         // Compiled in is not the same as running: without a Secret Service on the bus every
