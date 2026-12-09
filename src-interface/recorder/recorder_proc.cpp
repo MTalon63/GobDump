@@ -101,7 +101,12 @@ namespace satdump
                 logger->info("Setting up resampler...");
             }
 
-            fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+            // Go through apply_fft_settings() rather than a raw set_fft_settings(): the pan block
+            // clamps a padded size it cannot afford, and Start was the one path that asked for a size
+            // and then ignored what came back - the combo kept showing 65536 at 1 Msps while the
+            // block ran 32768. apply_fft_settings() writes the effective size back into fft_size, the
+            // combo index and both plots, so the UI and the data agree.
+            apply_fft_settings();
             waterfall_plot->set_rate(fft_rate, waterfall_rate);
             fft_plot->bandwidth = get_samplerate();
 
