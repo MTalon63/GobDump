@@ -17,6 +17,14 @@ static bool usrp_advanced_mode()
     return false;
 }
 
+// The overclock switch lives in Settings -> USRP SDR (advanced mode only). It is read here rather
+// than cached, so a change is picked up on the next Start without restarting the app, and turning
+// advanced mode off stops honouring a flag that was set while it was on.
+static bool usrp_overclock_allowed()
+{
+    return satdump::db->get_user("usrp_sdr_support/allow_overclock", "0") == "1" && usrp_advanced_mode();
+}
+
 void USRPSource::set_gains()
 {
     if (!is_started || device_lost)
@@ -111,7 +119,7 @@ void USRPSource::open_channel()
         // Stock B2x0 tops out at a 61.44 MHz master clock; the overclocked fork reports a range
         // that extends past it, which is where the 62..122 Msps entries come from. Those are only
         // offered when the user explicitly allows overclocking (advanced mode, off by default).
-        const bool oc_allowed = allow_overclock && usrp_advanced_mode();
+        const bool oc_allowed = usrp_overclock_allowed();
 
         for (auto &sr : dev_samplerates)
         {
@@ -181,7 +189,6 @@ void USRPSource::set_settings(nlohmann::json settings)
     gain = getValueOrDefault(d_settings["gain"], gain);
     bit_depth = getValueOrDefault(d_settings["bit_depth"], bit_depth);
     clock_source = getValueOrDefault(d_settings["clock_source"], clock_source);
-    allow_overclock = getValueOrDefault(d_settings["allow_overclock"], allow_overclock);
     if (clock_source == "internal")
         selected_clock_source = 0;
     else if (clock_source == "external")
@@ -213,7 +220,6 @@ nlohmann::json USRPSource::get_settings()
     d_settings["gain"] = gain;
     d_settings["bit_depth"] = bit_depth;
     d_settings["clock_source"] = clock_source;
-    d_settings["allow_overclock"] = allow_overclock;
 
     return d_settings;
 }
@@ -402,7 +408,7 @@ void USRPSource::start()
     // A rate above the stock master clock needs the overclock switch, which is advanced-mode only.
     // Clamp a value left over from a session where it was on instead of quietly streaming out of
     // spec (or failing in set_master_clock_rate on a stock UHD).
-    if (use_device_rates && current_samplerate > 61440000 && !(allow_overclock && usrp_advanced_mode()))
+    if (use_device_rates && current_samplerate > 61440000 && !usrp_overclock_allowed())
     {
         logger->warn("USRP overclocking is disabled - clamping %llu to 61440000 SPS",
                      (unsigned long long)current_samplerate);
@@ -540,18 +546,6 @@ void USRPSource::drawControlUI()
 
     samplerate_widget.render();
 
-    // Sample-rate list gate. Only devices with a variable master clock can overclock at all, so the
-    // switch is hidden everywhere else - and it is advanced-mode only, because offering rates above
-    // spec is not something to put in front of every user. Changing it while streaming only takes
-    // effect on the next Start, since open_channel() is what rebuilds the list.
-    if (use_device_rates && usrp_advanced_mode())
-    {
-        if (RImGui::Checkbox("Allow overclocking (>61.44 Msps)", &allow_overclock))
-            logger->info("USRP overclocking " + std::string(allow_overclock ? "enabled" : "disabled") +
-                         " - sample-rate list updates on the next Start");
-        if (!allow_overclock)
-            RImGui::Text("Stock rates only (max 61.44 Msps)");
-    }
 
     if (RImGui::Combo("Bit depth", &selected_bit_depth,
                       "8-bits\0"

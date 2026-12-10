@@ -30,6 +30,8 @@ static int send_frame_size = 8000;
 static int num_send_frames = 1900;
 #endif
 
+static bool allow_overclock = false;
+
 class USRPSDRSupport : public satdump::Plugin
 {
 public:
@@ -85,6 +87,26 @@ public:
                     ImGui::TableSetColumnIndex(1);
                     ImGui::InputInt("##usrpnumsendframes", &num_send_frames);
                 }
+                // Sample-rate cap. The overclockable UHD fork reports master clock rates up to
+                // 122.88 MHz; without this the 62..122 Msps entries appear as ordinary rates.
+                // Lives here rather than in the source panel so it is set once, not per pass.
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted("Allow overclocking (>61.44 Msps)");
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Checkbox("##usrpallowoverclock", &allow_overclock);
+                if (allow_overclock)
+                {
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::TextDisabled("Out of spec - at your own risk");
+                }
+                else
+                {
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::TextDisabled("Stock rates only (max 61.44 Msps)");
+                }
             }
             ImGui::EndTable();
         }
@@ -107,6 +129,7 @@ public:
         satdump::db->set_user("usrp_sdr_support/num_recv_frames", std::to_string(num_recv_frames));
         satdump::db->set_user("usrp_sdr_support/send_frame_size", std::to_string(send_frame_size));
         satdump::db->set_user("usrp_sdr_support/num_send_frames", std::to_string(num_send_frames));
+        satdump::db->set_user("usrp_sdr_support/allow_overclock", allow_overclock ? "1" : "0");
     }
 
     std::string getID() { return "usrp_sdr_support"; }
@@ -152,6 +175,7 @@ public:
         catch (...)
         {
         }
+        allow_overclock = (satdump::db->get_user("usrp_sdr_support/allow_overclock", allow_overclock ? "1" : "0") == "1");
         satdump::db->set_user("usrp_sdr_support/use_uhd_defaults", use_uhd_defaults ? "1" : "0");
         satdump::db->set_user("usrp_sdr_support/recv_frame_size", std::to_string(recv_frame_size));
         satdump::db->set_user("usrp_sdr_support/num_recv_frames", std::to_string(num_recv_frames));
