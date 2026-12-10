@@ -286,7 +286,13 @@ namespace satdump
     void RecorderApplication::start_sdr_probe()
     {
         if (sdr_worker_state.load() != 0)
-            return; // one at a time; a probe or open is already in flight
+        {
+            // Do not drop it: on Android the refresh that follows a USB permission grant lands
+            // while the probe that popped the dialog is still in flight, and losing it leaves
+            // the device that just became usable out of the list until the user refreshes again.
+            sdr_probe_pending = true;
+            return;
+        }
 
         if (sdr_worker.joinable())
             sdr_worker.join();
@@ -396,6 +402,14 @@ namespace satdump
             // the selection is not the device that is already open, which also covers the
             // board appearing a few seconds after the first enumeration.
             sdr_auto_open_pending = !sources.empty() && sources[sdr_select_id].name != sdr_opened_name;
+
+            // A probe was asked for while this one was running - run it now, so a device that
+            // appeared during the previous enumeration is picked up without a manual refresh.
+            if (sdr_probe_pending)
+            {
+                sdr_probe_pending = false;
+                start_sdr_probe();
+            }
         }
         else if (state == 4)
         {

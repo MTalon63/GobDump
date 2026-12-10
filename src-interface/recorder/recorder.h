@@ -171,6 +171,11 @@ namespace satdump
         std::string sdr_opened_name;
         bool sdr_auto_open_pending = false;
 
+        // A probe asked for while one is already running (the usual case: a USB permission
+        // grant arrives mid-enumeration) is remembered rather than dropped, so the list is
+        // re-read once the running probe returns and the device that just appeared is seen.
+        bool sdr_probe_pending = false;
+
         void start_sdr_probe();
         void start_sdr_open(int id);
         void poll_sdr_worker();
