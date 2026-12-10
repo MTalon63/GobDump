@@ -4,7 +4,12 @@ set -Eeo pipefail
 SCRIPT_DIR="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 REPO_DIR="$( cd -- "$SCRIPT_DIR/.." && pwd )"
 
-UHD_TAG="v4.10.0.0"
+# uhd-oc: the B210 overclocking fork (sample rates up to 122.88 MSPS, FIR and RX timing fixes
+# above 100 MSPS). It is a UHD 4.9 fork, so it takes the same hotplug patch as Android does.
+# Every platform builds this one, which is what makes the "Allow overclocking" switch mean the
+# same thing everywhere; upstream UHD caps the AD9361 well below this.
+UHD_REPO="https://github.com/MothMaux/uhd-oc"
+UHD_COMMIT="83d6440eaefbc5546057e0af57b30cc9be778ae6"
 PATCH_FILE="$REPO_DIR/patches/uhd-4.10-b200-hotplug.patch"
 working_dir="$REPO_DIR/deps-temp"
 output_dir="$REPO_DIR/deps"
@@ -59,9 +64,22 @@ fi
 mkdir -p "$working_dir"
 cd "$working_dir"
 
+# A deps/uhd left over from an earlier build is Ettus' 4.10: different base, so it is replaced
+# rather than patched.
+if [ -d uhd/.git ] && ! git -C uhd remote get-url origin 2>/dev/null | grep -q "uhd-oc"; then
+    rm -rf uhd
+fi
+
 if [ ! -d uhd/.git ]; then
     rm -rf uhd
-    git clone https://github.com/EttusResearch/uhd --depth 1 -b "$UHD_TAG" uhd
+    git clone "$UHD_REPO" --depth 1 uhd
+    # Pinned, because the patch below is line-sensitive and the fork is one author's branch.
+    # Best effort: a server that refuses the object must not break the build.
+    if [ "$(git -C uhd rev-parse HEAD)" != "$UHD_COMMIT" ]; then
+        git -C uhd fetch --depth 1 origin "$UHD_COMMIT" \
+            && git -C uhd checkout -q "$UHD_COMMIT" \
+            || echo "WARNING: could not check out uhd-oc $UHD_COMMIT, building the branch head instead"
+    fi
 fi
 
 if [ "${GOBDUMP_UHD_NO_PATCH:-0}" = "1" ]; then
@@ -89,4 +107,4 @@ cmake --build uhd/host/build --parallel "$(nproc)"
 cmake --install uhd/host/build
 
 echo "$UHD_VARIANT" > "$output_dir/.uhd-built"
-echo "Patched UHD ($UHD_TAG) installed to $output_dir"
+echo "UHD (uhd-oc $UHD_COMMIT, $UHD_VARIANT) installed to $output_dir"

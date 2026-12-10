@@ -455,13 +455,15 @@ Firmware/FPGA images are not part of libuhd on any platform. Install the
 them in `/usr/share/uhd/images`; alternatively point the "UHD Images Path"
 setting in the SDR configuration at the directory that contains them.
 
-Android uses [uhd-oc](https://github.com/MothMaux/uhd-oc), a B210 fork of UHD 4.9 whose
-AD9361 driver allows clocks up to 122.88 MSPS (it was developed and tested on a
-LibreSDR clone). That is what makes the higher sample rates reachable over USB 3;
-Ettus caps the AD9361 well below that. Overclocking is at your own risk - Analog
-Devices and Ettus both warn about degraded performance and possible damage, and the
-genuine B210 is only stable to roughly 75 MSPS. The other platforms still build
-upstream UHD 4.10.
+Every platform builds [uhd-oc](https://github.com/MothMaux/uhd-oc), a B210 fork of UHD 4.9
+whose AD9361 driver allows clocks up to 122.88 MSPS (it was developed and tested on a
+LibreSDR clone). That is what makes the higher sample rates reachable over USB 3; Ettus
+caps the AD9361 well below that. Using the same driver everywhere is deliberate: the
+"Allow overclocking" switch in Settings -> USRP SDR then means the same thing on Linux,
+Windows, macOS and Android, instead of only working on the one platform that ships the fork.
+Overclocking is off by default and only shown in advanced mode. It is at your own risk -
+Analog Devices and Ettus both warn about degraded performance and possible damage, and the
+genuine B210 is only stable to roughly 75 MSPS.
 
 To build against your own checkout - for example a port of that fork onto a newer
 UHD, with the bionic and hotplug changes already applied - set `UHD_OC_SRC` to its

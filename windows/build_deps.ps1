@@ -363,9 +363,15 @@ if(!$is_arm) {
     ninja install
     cd ../..
 
-    # LIBUHD
-    git clone -c core.autocrlf=false https://github.com/ettusresearch/uhd --depth 1 -b v4.10.0.0
+    # LIBUHD (uhd-oc: the B210 overclocking fork. Same base as Android, so the "Allow
+    # overclocking" switch behaves identically on every platform.)
+    git clone -c core.autocrlf=false https://github.com/MothMaux/uhd-oc --depth 1
     cd uhd
+    $uhdOcCommit = "83d6440eaefbc5546057e0af57b30cc9be778ae6"
+    if ((git rev-parse HEAD).Trim() -ne $uhdOcCommit) {
+        Invoke-CheckedNative "git" @("fetch", "--depth", "1", "origin", $uhdOcCommit)
+        git checkout -q $uhdOcCommit
+    }
     Invoke-CheckedNative "git" @("apply", "--ignore-whitespace", "-p1", "$($PSScriptRoot)/../patches/uhd-4.10-b200-hotplug.patch")
     mkdir build
     cd build
