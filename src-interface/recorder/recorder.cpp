@@ -1,4 +1,5 @@
 #include "recorder.h"
+#include "../settings.h"
 #include "common/tracking/scheduler/rdas_filler.h"
 #include "common/utils.h"
 #include "common/widgets/frequency_input.h"
@@ -589,6 +590,82 @@ namespace satdump
                 ImGui::Text(_("Size : %.2f MB"), file_written / 1e6);
             else
                 ImGui::Text(_("Size : %.2f GB"), file_written / 1e9);
+
+            // Write rate: instant (smoothed over UI frames) and average since recording started.
+            // Both, because they fail differently - a dying disk keeps a good average while the
+            // instant rate collapses, and a driver backlog shows a big instant burst with a
+            // lagging average. The file size alone shows neither. Advanced mode only: this is
+            // diagnostic detail rather than something the panel needs to show everyone.
+            if (!is_recording)
+            {
+                write_rate_start_time = 0.0;
+                write_rate_now = 0;
+                write_rate_avg_shown = 0;
+                write_rate_avg_time = 0;
+            }
+            else if (satdump::settings::advanced_mode)
+            {
+                double now_t = ImGui::GetTime();
+                if (write_rate_start_time == 0.0)
+                {
+                    write_rate_start_time = now_t;
+                    write_rate_start_bytes = file_written;
+                    write_rate_last_time = now_t;
+                    write_rate_last_bytes = file_written;
+                    write_rate_now = 0;
+                    write_rate_avg_shown = 0;
+                    write_rate_avg_time = now_t;
+                }
+
+                double dt = now_t - write_rate_last_time;
+                if (dt >= 0.1)
+                {
+                    float instant = (file_written - write_rate_last_bytes) / dt;
+                    // Light smoothing so the number is readable, but still reacts within ~1 frame.
+                    write_rate_now = write_rate_now * 0.6f + instant * 0.4f;
+                    write_rate_last_time = now_t;
+                    write_rate_last_bytes = file_written;
+                }
+
+                double total_dt = now_t - write_rate_start_time;
+
+                // Cumulative average on a 1 Hz refresh: per-frame it churns far faster than it can
+                // be read (a single block over a sub-second denominator swings it wildly).
+                if (now_t - write_rate_avg_time >= 1.0)
+                {
+                    write_rate_avg_shown = (file_written - write_rate_start_bytes) / total_dt;
+                    write_rate_avg_time = now_t;
+                }
+
+                // Hold the average back for the first couple of seconds, before that it is noise.
+                if (total_dt >= 2.0)
+                    ImGui::Text(_("Write : %.2f MB/s (avg %.2f MB/s)"), write_rate_now / 1e6, write_rate_avg_shown / 1e6);
+                else
+                    ImGui::Text(_("Write : %.2f MB/s"), write_rate_now / 1e6);
+
+                // What the selected format should sustain at the current samplerate, so the
+                // difference between "disk is slower than the radio" and "all is well" is obvious.
+                double expected_rate = 0;
+                switch (baseband_format)
+                {
+                case dsp::CF_32:
+                case dsp::CS_32:
+                    expected_rate = 8.0 * get_samplerate();
+                    break;
+                case dsp::CS_16:
+                case dsp::WAV_16:
+                    expected_rate = 4.0 * get_samplerate();
+                    break;
+                case dsp::CS_8:
+                case dsp::CU_8:
+                    expected_rate = 2.0 * get_samplerate();
+                    break;
+                default:
+                    break;
+                }
+                if (expected_rate > 0)
+                    ImGui::Text(_("Expected: %.2f MB/s"), expected_rate / 1e6);
+            }
 
             ImGui::Text(_("Free Space: %.2f GB"), estimated_available / pow(1024, 3));
 

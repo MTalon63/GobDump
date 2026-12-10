@@ -157,6 +157,22 @@ namespace satdump
         uint64_t disk_available = 0;
         bool been_warned = false;
 
+        // Recording-panel write-rate display: instant rate (smoothed across UI frames) plus the
+        // average since the recording started. Averaged vs instant is the point: a disk that is
+        // slowly failing shows a healthy average with a stalled instant rate, and a backlog shows
+        // the reverse, neither of which is visible from the file size alone.
+        uint64_t write_rate_last_bytes = 0;
+        double write_rate_last_time = 0;
+        double write_rate_start_time = 0;
+        uint64_t write_rate_start_bytes = 0;
+        float write_rate_now = 0;
+        // Cumulative average is computed from total/elapsed, which is extremely noisy while elapsed
+        // is small (one block on a sub-second denominator swings it wildly). Recompute at 1 Hz and
+        // display it only after a couple of seconds, otherwise the digits churn faster than they
+        // can be read.
+        float write_rate_avg_shown = 0;
+        double write_rate_avg_time = 0;
+
         bool automated_live_output_dir = false;
         PipelineUISelector pipeline_selector;
         std::unique_ptr<pipeline::LivePipeline> live_pipeline;
