@@ -520,6 +520,11 @@
 		// allowed), negative values raise it and normally require privileges, so on
 		// Android a negative value will be refused and logged.
 		// ------------------------------------------------------
-		"stream_thread_nice": 0
+		"stream_thread_nice": 0,
+		// Number of IIO kernel buffers the PlutoSDR source queues ahead of the reader. More
+		// buffers ride out host scheduling hiccups at the cost of latency and kernel memory;
+		// fewer lower latency and make an underflow more likely. 16 is ~333 ms at 48 MSPS CS8.
+		// ------------------------------------------------------
+		"plutosdr_iio_buffer_count": 16
 	}
 }

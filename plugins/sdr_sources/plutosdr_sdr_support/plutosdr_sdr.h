@@ -11,6 +11,7 @@
 #include <ad9361.h>
 #include <iio.h>
 #endif
+#include "core/config.h"
 #include "common/rimgui.h"
 #include "common/widgets/double_list.h"
 #include "logger.h"
@@ -90,7 +91,16 @@ protected:
             blockSize = std::min<int>(samplerate_widget.get_value() / 20.0, dsp::STREAM_BUFFER_SIZE);
         else
             blockSize = std::min<int>(samplerate_widget.get_value() / (20.0 * 2), dsp::STREAM_BUFFER_SIZE);
-        int kernel_buffer_cnt = 16; // 16 buffers (~333 ms at 48 MSPS CS8) avoids DMA/TCP underflows on mobile schedulers
+        // Queued IIO kernel buffers. 16 is ~333 ms of slack at 48 MSPS CS8, which is what keeps
+        // DMA/TCP from underflowing on mobile schedulers, at the cost of latency and kernel memory.
+        // Overridable from Settings -> Advanced (advanced_settings), since the right value depends
+        // on the host and the link: fewer buffers means lower latency, more means more slack.
+        int kernel_buffer_cnt = 16;
+        if (satdump::satdump_cfg.main_cfg.contains("advanced_settings"))
+            kernel_buffer_cnt = satdump::satdump_cfg.main_cfg["advanced_settings"]
+                                   .value("plutosdr_iio_buffer_count", 16);
+        if (kernel_buffer_cnt < 1)
+            kernel_buffer_cnt = 16;
         struct iio_channel *rx0_i, *rx0_q;
         struct iio_buffer *rxbuf;
 
