@@ -9,7 +9,7 @@ if(ANDROID AND TARGET uhd)
     message("Building with USRP support")
     file(GLOB_RECURSE usrp_sdr_support_CPPS *.cpp)
     add_library(usrp_sdr_support SHARED ${usrp_sdr_support_CPPS})
-    target_include_directories(usrp_sdr_support PUBLIC src)
+    target_include_directories(usrp_sdr_support PUBLIC src ${CMAKE_CURRENT_LIST_DIR}/../../../src-core/libs/miniz)
 
     # UHD registers its device backends in static initialisers, so the archive has to
     # be pulled in wholesale or a statically linked build finds no devices at all.
@@ -36,7 +36,7 @@ else()
         message("Building with USRP support")
         file(GLOB_RECURSE usrp_sdr_support_CPPS *.cpp)
         add_library(usrp_sdr_support SHARED ${usrp_sdr_support_CPPS})
-        target_include_directories(usrp_sdr_support PUBLIC src)
+        target_include_directories(usrp_sdr_support PUBLIC src ${CMAKE_CURRENT_LIST_DIR}/../../../src-core/libs/miniz)
 
         # If the library comes from deps/, take the headers from there as well. Without this,
         # <uhd/...> resolves to whatever UHD is installed system-wide (/usr/local/include on this
