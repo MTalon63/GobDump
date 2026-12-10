@@ -46,6 +46,9 @@ protected:
     uhd::gain_range_t gain_range;
 
     bool use_device_rates = false;
+    // >61.44 MSPS is only reachable with the overclockable UHD fork; off unless the user asks for
+    // it, and the switch itself is advanced-mode only.
+    bool allow_overclock = false;
 
     satdump::widgets::DoubleList samplerate_widget;
 
