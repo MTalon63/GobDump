@@ -38,6 +38,18 @@ else()
         add_library(usrp_sdr_support SHARED ${usrp_sdr_support_CPPS})
         target_include_directories(usrp_sdr_support PUBLIC src)
 
+        # If the library comes from deps/, take the headers from there as well. Without this,
+        # <uhd/...> resolves to whatever UHD is installed system-wide (/usr/local/include on this
+        # dev box) and a header/library version mismatch shows up much later as a jump into
+        # garbage inside libuhd when a device is opened.
+        get_filename_component(_uhd_lib_real "${UHD_LIBRARY}" REALPATH)
+        get_filename_component(_uhd_deps_real "${CMAKE_SOURCE_DIR}/deps" REALPATH)
+        string(FIND "${_uhd_lib_real}" "${_uhd_deps_real}/" _uhd_lib_in_deps)
+        if(_uhd_lib_in_deps EQUAL 0 AND EXISTS "${_uhd_deps_real}/include/uhd/version.hpp")
+            message("Using USRP headers from ${_uhd_deps_real}/include")
+            target_include_directories(usrp_sdr_support PUBLIC "${_uhd_deps_real}/include")
+        endif()
+
         if(MSVC)
             target_link_libraries(usrp_sdr_support PUBLIC gobdump_core uhd.dll)
             install(TARGETS usrp_sdr_support DESTINATION ${CMAKE_INSTALL_LIBDIR}/gobdump/plugins RUNTIME_DEPENDENCY_SET gobdump_deps)
