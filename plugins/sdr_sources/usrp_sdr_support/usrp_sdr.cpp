@@ -83,6 +83,16 @@ void USRPSource::open_sdr()
 
     usrp_device = uhd::usrp::multi_usrp::make(addr);
 
+    // The 61.44 MHz ceiling is an AD9361 property, so it belongs to the B2xx boards (B200, B210,
+    // B200mini, B205mini) and nobody else: B3xx, X- and N-series run their master clock above it
+    // as shipped (X310 at 184.32 or 200 MHz, for instance). Match the family rather than the
+    // vendor letter, or B3xx would inherit a cap it does not have.
+    {
+        const std::string mboard = usrp_device->get_mboard_name();
+        is_b2xx = mboard.size() >= 2 && mboard[0] == 'B' && mboard[1] == '2';
+        logger->debug("USRP motherboard \"%s\" (B2xx: %s)", mboard.c_str(), is_b2xx ? "yes" : "no");
+    }
+
     // uhd::meta_range_t master_clock_range = usrp_device->get_master_clock_rate_range();
     // usrp_device->set_master_clock_rate(master_clock_range.stop());
 
@@ -116,10 +126,11 @@ void USRPSource::open_channel()
         uhd::meta_range_t dev_samplerates = usrp_device->get_master_clock_rate_range();
         available_samplerates.clear();
 
-        // Stock B2x0 tops out at a 61.44 MHz master clock; the overclocked fork reports a range
+        // Stock B2xx tops out at a 61.44 MHz master clock; the overclocked fork reports a range
         // that extends past it, which is where the 62..122 Msps entries come from. Those are only
         // offered when the user explicitly allows overclocking (advanced mode, off by default).
-        const bool oc_allowed = usrp_overclock_allowed();
+        // Any other board has no such limit - take its range as-is.
+        const bool oc_allowed = !is_b2xx || usrp_overclock_allowed();
 
         for (auto &sr : dev_samplerates)
         {
@@ -405,10 +416,10 @@ void USRPSource::start()
 
     uint64_t current_samplerate = samplerate_widget.get_value();
 
-    // A rate above the stock master clock needs the overclock switch, which is advanced-mode only.
-    // Clamp a value left over from a session where it was on instead of quietly streaming out of
-    // spec (or failing in set_master_clock_rate on a stock UHD).
-    if (use_device_rates && current_samplerate > 61440000 && !usrp_overclock_allowed())
+    // A rate above the stock master clock needs the overclock switch, which is advanced-mode only,
+    // and only the B2xx boards have that stock limit to begin with. Clamp a value left over from a
+    // session where it was on instead of streaming out of spec on a stock UHD.
+    if (use_device_rates && is_b2xx && current_samplerate > 61440000 && !usrp_overclock_allowed())
     {
         logger->warn("USRP overclocking is disabled - clamping %llu to 61440000 SPS",
                      (unsigned long long)current_samplerate);

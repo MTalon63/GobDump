@@ -87,12 +87,13 @@ public:
                     ImGui::TableSetColumnIndex(1);
                     ImGui::InputInt("##usrpnumsendframes", &num_send_frames);
                 }
-                // Sample-rate cap. The overclockable UHD fork reports master clock rates up to
-                // 122.88 MHz; without this the 62..122 Msps entries appear as ordinary rates.
+                // Sample-rate cap for the AD9361-based B2xx boards. The overclockable UHD fork
+                // reports master clock rates up to 122.88 MHz; without this the 62..122 Msps
+                // entries appear as ordinary rates.
                 // Lives here rather than in the source panel so it is set once, not per pass.
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("Allow overclocking (>61.44 Msps)");
+                ImGui::TextUnformatted("Allow overclocking on B2xx (>61.44 Msps)");
                 ImGui::TableSetColumnIndex(1);
                 ImGui::Checkbox("##usrpallowoverclock", &allow_overclock);
                 if (allow_overclock)
