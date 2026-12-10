@@ -20,6 +20,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.hardware.usb.UsbManager
 
 import android.Manifest;
 import androidx.core.content.PermissionChecker;
@@ -73,8 +74,14 @@ class MainActivity : NativeActivity(), TextWatcher {
         override fun onReceive(context: Context, intent: Intent) {
             if (ACTION_USB_PERMISSION == intent.action) {
                 synchronized(this) {
-                    Log.i(TAG, "USB permission reply received; refreshing SDR sources")
-                    nativeOnUsbPermissionGranted()
+                    // Android delivers this broadcast whether the user allowed the device or
+                    // dismissed the dialog. Refreshing on a refusal re-enumerates, libusb asks for
+                    // the device again and the dialog reappears, so a cancel looped forever:
+                    // dialog -> cancel -> broadcast -> refresh -> dialog.
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    Log.i(TAG, "USB permission reply received (granted=$granted)")
+                    if (granted)
+                        nativeOnUsbPermissionGranted()
                 }
             }
         }
