@@ -135,7 +135,7 @@ public:
 
             {
                 std::lock_guard<std::mutex> lock(images_msg_mutex());
-                if (not images_message().empty())
+                if (!images_message().empty())
                 {
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
@@ -381,7 +381,7 @@ public:
             }
             {
                 std::lock_guard<std::mutex> lock(images_msg_mutex());
-                if (not error.empty())
+                if (!error.empty())
                     images_message() = error;
                 else
                     images_message() = action == ImageAction::Ettus ? "Firmware and FPGA image ready"

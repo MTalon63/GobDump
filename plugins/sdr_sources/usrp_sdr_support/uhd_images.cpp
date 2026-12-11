@@ -44,7 +44,7 @@ namespace usrp_sdr_support
         std::string extract_archive(const std::string &archive, const std::string &dir, int &saved, int &kept)
         {
             mz_zip_archive zip{};
-            if (not mz_zip_reader_init_mem(&zip, archive.data(), archive.size(), 0))
+            if (!mz_zip_reader_init_mem(&zip, archive.data(), archive.size(), 0))
                 return "could not read the downloaded archive";
 
             std::string error;
@@ -57,7 +57,7 @@ namespace usrp_sdr_support
                     continue;
                 if (mz_zip_reader_is_file_a_directory(&zip, i))
                     continue;
-                if (not is_payload(member))
+                if (!is_payload(member))
                     continue;
 
                 const std::string dest =
@@ -75,7 +75,7 @@ namespace usrp_sdr_support
 
                 // miniz verifies the CRC of every extracted member, so a truncated download is
                 // caught here rather than at the board.
-                if (not mz_zip_reader_extract_to_file(&zip, i, dest.c_str(), 0))
+                if (!mz_zip_reader_extract_to_file(&zip, i, dest.c_str(), 0))
                     error = std::string("could not extract ") + member;
                 else
                     saved++;
@@ -93,7 +93,7 @@ namespace usrp_sdr_support
                 item.erase(0, item.find_first_not_of(" \t"));
                 if (item.find_last_not_of(" \t") != std::string::npos)
                     item.erase(item.find_last_not_of(" \t") + 1);
-                if (not item.empty())
+                if (!item.empty())
                     out.push_back(item);
                 item.clear();
             };
@@ -140,12 +140,12 @@ namespace usrp_sdr_support
         if (url.empty() && blob.size() != libresdr_fpga_size)
             return "downloaded file is " + std::to_string(blob.size()) + " bytes, expected " +
                    std::to_string(libresdr_fpga_size) + " - not replacing the image";
-        if (not url.empty() and blob[0] == '<')
+        if (!url.empty() && blob[0] == '<')
             return "the URL returned a web page, not an FPGA image - not replacing the image";
 
         const std::string dest = (std::filesystem::path(dir) / "usrp_b210_fpga.bin").string();
         std::ofstream out(dest, std::ios::binary | std::ios::trunc);
-        if (not out)
+        if (!out)
             return "could not write " + dest;
         out.write(blob.data(), blob.size());
         out.close();
@@ -176,7 +176,7 @@ namespace usrp_sdr_support
             return "could not create " + dir + ": " + ec.message();
 
         std::string base = base_url.empty() ? std::string(ettus_base_url) : base_url;
-        if (not base.empty() and base.back() != '/')
+        if (!base.empty() && base.back() != '/')
             base += '/';
 
         int saved = 0, kept = 0;
@@ -207,7 +207,7 @@ namespace usrp_sdr_support
             }
 
             std::string error = extract_archive(archive, dir, saved, kept);
-            if (not error.empty())
+            if (!error.empty())
                 failures.push_back(archives[i] + ": " + error);
         }
 
@@ -217,7 +217,7 @@ namespace usrp_sdr_support
         if (logger)
             logger->info("UHD images: %d saved, %d already present", saved, kept);
 
-        if (not failures.empty())
+        if (!failures.empty())
         {
             std::string msg = std::to_string(saved) + " saved, " + std::to_string(kept) + " kept, " +
                               std::to_string(failures.size()) + " failed: ";
