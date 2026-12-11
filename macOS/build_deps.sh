@@ -178,7 +178,7 @@ cd ../../..
 rm -rf bladeRF
 
 echo "Building UHD (uhd-oc, the B210 overclocking fork)..."
-git clone https://github.com/MothMaux/uhd-oc --depth 1
+git clone https://github.com/MothMaux/uhd-oc --depth 1 uhd
 # Pinned: the fork is one author's branch and the hotplug patch below is line-sensitive.
 UHD_OC_COMMIT=83d6440eaefbc5546057e0af57b30cc9be778ae6
 if [ "$(git -C uhd rev-parse HEAD)" != "$UHD_OC_COMMIT" ]; then
