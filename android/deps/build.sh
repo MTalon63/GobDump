@@ -255,25 +255,36 @@ build_hdf5 x86_64
 rm -rf hdf5
 
 # LibUSB (static, for UHD; the app builds its own copy but UHD needs one to link against)
+# $2 is the source tree, $3 the directory holding config.h (upstream keeps the Android one
+# in android/). The vendored tree at android/deps/libusb is left alone: it is the app's
+# copy and carries a JNI shim that must not end up in UHD's static library.
 build_libusb() {
-    echo "--- LibUSB $1"
-    case "$1" in
+    ABI=$1
+    SRC=${2:-libusb}
+    CFG=${3:-$SRC}
+    LIBSRC=$SRC/libusb
+    echo "--- LibUSB $ABI from $LIBSRC"
+    case "$ABI" in
         arm64-v8a) TRIPLE=aarch64-linux-android ;;
         armeabi-v7a) TRIPLE=armv7a-linux-androideabi ;;
         x86) TRIPLE=i686-linux-android ;;
         x86_64) TRIPLE=x86_64-linux-android ;;
     esac
     NDK_BIN=$ANDROID_HOME/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64
-    OBJ_DIR=libusb-obj-$1
+    OBJ_DIR=libusb-obj-$ABI
     rm -rf $OBJ_DIR && mkdir -p $OBJ_DIR
-    for f in $(find libusb -name '*.c' -not -path '*/examples/*' -not -path '*/tests/*'); do
+    # Explicit list: upstream's tree also holds the backends of every other OS.
+    for f in $LIBSRC/core.c $LIBSRC/descriptor.c $LIBSRC/hotplug.c $LIBSRC/io.c \
+             $LIBSRC/strerror.c $LIBSRC/sync.c \
+             $LIBSRC/os/events_posix.c $LIBSRC/os/threads_posix.c \
+             $LIBSRC/os/linux_netlink.c $LIBSRC/os/linux_usbfs.c; do
         $NDK_BIN/bin/${TRIPLE}24-clang --sysroot=$NDK_BIN/sysroot -fPIC -O2 \
-            -Ilibusb -I$ANDROID_HOME/ndk/25.2.9519653/sources/android/native_app_glue \
-            -c $f -o $OBJ_DIR/$(echo $f | tr '/' '_').o
+            -I$LIBSRC -I$CFG -I$ANDROID_HOME/ndk/25.2.9519653/sources/android/native_app_glue \
+            -c $f -o $OBJ_DIR/$(basename $f).o
     done
-    $NDK_BIN/bin/llvm-ar rcs $OUTPUT_DIR/$1/lib/libusb.a $OBJ_DIR/*.o
-    mkdir -p $OUTPUT_DIR/$1/include
-    cp libusb/libusb.h $OUTPUT_DIR/$1/include/
+    $NDK_BIN/bin/llvm-ar rcs $OUTPUT_DIR/$ABI/lib/libusb.a $OBJ_DIR/*.o
+    mkdir -p $OUTPUT_DIR/$ABI/include
+    cp $LIBSRC/libusb.h $OUTPUT_DIR/$ABI/include/
     rm -rf $OBJ_DIR
 }
 
@@ -319,7 +330,7 @@ build_uhd() {
             -DCMAKE_PREFIX_PATH=$OUTPUT_DIR/$1 \
             -DBoost_DIR=$OUTPUT_DIR/$1/lib/cmake/Boost-1.86.0 \
             -DBoost_USE_STATIC_LIBS=ON -DBoost_USE_STATIC_RUNTIME=ON \
-            -DLIBUSB_INCLUDE_DIR=$DEPS_DIR/libusb \
+            -DLIBUSB_INCLUDE_DIR=$OUTPUT_DIR/$1/include \
             -DLIBUSB_LIBRARIES=$OUTPUT_DIR/$1/lib/libusb.a \
             -DENABLE_USB=ON -DENABLE_B200=ON -DENABLE_STATIC_LIBS=ON \
             -DENABLE_TESTS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_PYTHON_API=OFF \
@@ -338,10 +349,13 @@ build_uhd() {
     rm -rf "$2/build"
 }
 
-# USRP support (arm64-v8a only): libusb and Boost are prerequisites for UHD
-git clone https://github.com/libusb/libusb --depth 1 -b v1.0.27
-build_libusb arm64-v8a
-rm -rf libusb
+# USRP support (arm64-v8a only): libusb and Boost are prerequisites for UHD.
+# Clone upstream into its own directory - android/deps/libusb already holds the app's
+# vendored copy, so cloning over it fails - and use upstream's android/config.h.
+rm -rf libusb-src
+git clone https://github.com/libusb/libusb --depth 1 -b v1.0.27 libusb-src
+build_libusb arm64-v8a libusb-src libusb-src/android
+rm -rf libusb-src
 
 wget -q https://archives.boost.io/release/1.86.0/source/boost_1_86_0.tar.bz2
 tar -xjf boost_1_86_0.tar.bz2 && mv boost_1_86_0 boost
