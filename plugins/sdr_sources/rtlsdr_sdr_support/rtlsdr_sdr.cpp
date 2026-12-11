@@ -186,6 +186,17 @@ void RtlSdrSource::start()
     if (rtlsdr_open(&rtlsdr_dev_obj, index) != 0)
         throw satdump_exception("Could not open RTL-SDR device!");
 
+    // Log what was actually opened. The Blog V4/V4L identify themselves by EEPROM strings rather
+    // than by tuner chip, so this is the only reliable way to tell from a user's log which board
+    // they have - and an old driver silently tunes a V4L as a plain R820T.
+    {
+        char manufacturer[256] = {0}, product[256] = {0}, serial[256] = {0};
+        if (rtlsdr_get_device_usb_strings(index, manufacturer, product, serial) == 0)
+            logger->info("RTL-SDR %s / %s (serial %s)", manufacturer, product, serial);
+        else
+            logger->info("RTL-SDR device %d (%s)", index, rtlsdr_get_device_name(index));
+    }
+
     // Set available gains
     int gains[256];
     int num_gains = rtlsdr_get_tuner_gains(rtlsdr_dev_obj, gains);
