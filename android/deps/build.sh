@@ -368,6 +368,10 @@ rm -rf boost boost_1_86_0.tar.bz2
 # Set UHD_OC_SRC to build against an existing checkout instead of cloning, e.g. a local port
 # carrying the same changes on a newer UHD base. The checkout is expected to have the bionic and
 # hotplug changes already applied; nothing is patched in that case.
+# Patches live in <repo>/patches; resolve them from the script, not from whichever
+# directory we happen to be in (uhd-oc/ sits two levels below it, not above).
+PATCH_DIR=$(cd "$(dirname "$0")/../../patches" && pwd)
+
 if [ -n "$UHD_OC_SRC" ]; then
     echo "Using uhd-oc from $UHD_OC_SRC"
     UHD_OC_DIR="$UHD_OC_SRC"
@@ -385,8 +389,8 @@ else
     fi
     # Two patches: the bionic fixes (wordexp/gethostid/Boost::system) and the B200 hotplug set,
     # which applies to 4.9 as well - without it an unplugged board takes the process down.
-    (cd uhd-oc && patch -p1 --no-backup-if-mismatch < ../../patches/uhd-android-4.9.patch)
-    (cd uhd-oc && patch -p1 --no-backup-if-mismatch < ../../patches/uhd-4.10-b200-hotplug.patch)
+    git -C uhd-oc apply --ignore-whitespace -p1 "$PATCH_DIR/uhd-android-4.9.patch"
+    git -C uhd-oc apply --ignore-whitespace -p1 "$PATCH_DIR/uhd-4.10-b200-hotplug.patch"
     UHD_OC_DIR=uhd-oc
     REMOVE_UHD_OC=1
 fi
