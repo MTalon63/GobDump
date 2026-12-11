@@ -283,8 +283,6 @@ build_libusb() {
             -c $f -o $OBJ_DIR/$(basename $f).o
     done
     $NDK_BIN/bin/llvm-ar rcs $OUTPUT_DIR/$ABI/lib/libusb.a $OBJ_DIR/*.o
-    mkdir -p $OUTPUT_DIR/$ABI/include
-    cp $LIBSRC/libusb.h $OUTPUT_DIR/$ABI/include/
     rm -rf $OBJ_DIR
 }
 
@@ -330,7 +328,7 @@ build_uhd() {
             -DCMAKE_PREFIX_PATH=$OUTPUT_DIR/$1 \
             -DBoost_DIR=$OUTPUT_DIR/$1/lib/cmake/Boost-1.86.0 \
             -DBoost_USE_STATIC_LIBS=ON -DBoost_USE_STATIC_RUNTIME=ON \
-            -DLIBUSB_INCLUDE_DIR=$OUTPUT_DIR/$1/include \
+            -DLIBUSB_INCLUDE_DIR=$UHD_LIBUSB_INCLUDE_DIR \
             -DLIBUSB_LIBRARIES=$OUTPUT_DIR/$1/lib/libusb.a \
             -DENABLE_USB=ON -DENABLE_B200=ON -DENABLE_STATIC_LIBS=ON \
             -DENABLE_TESTS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_PYTHON_API=OFF \
@@ -352,10 +350,14 @@ build_uhd() {
 # USRP support (arm64-v8a only): libusb and Boost are prerequisites for UHD.
 # Clone upstream into its own directory - android/deps/libusb already holds the app's
 # vendored copy, so cloning over it fails - and use upstream's android/config.h.
+# UHD compiles against the upstream header; android/deps/libusb is the app's own 1.0.24
+# copy, and its libiio usb.c still uses ZERO_SIZED_ARRAY (gone in 1.0.27). So keep the two
+# out of each other's way: no header goes into the shared output include directory, and UHD
+# is pointed at the source tree instead. libusb-src survives until UHD is built.
 rm -rf libusb-src
 git clone https://github.com/libusb/libusb --depth 1 -b v1.0.27 libusb-src
 build_libusb arm64-v8a libusb-src libusb-src/android
-rm -rf libusb-src
+UHD_LIBUSB_INCLUDE_DIR=$PWD/libusb-src/libusb
 
 wget -q https://archives.boost.io/release/1.86.0/source/boost_1_86_0.tar.bz2
 tar -xjf boost_1_86_0.tar.bz2 && mv boost_1_86_0 boost
@@ -396,6 +398,7 @@ else
 fi
 
 build_uhd arm64-v8a "$UHD_OC_DIR"
+rm -rf libusb-src
 
 if [ "$REMOVE_UHD_OC" = "1" ]; then
     rm -rf uhd-oc
