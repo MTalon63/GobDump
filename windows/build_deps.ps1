@@ -372,7 +372,7 @@ if(!$is_arm) {
 
     # LIBUHD (uhd-oc: the B210 overclocking fork. Same base as Android, so the "Allow
     # overclocking" switch behaves identically on every platform.)
-    git clone -c core.autocrlf=false https://github.com/MothMaux/uhd-oc --depth 1
+    git clone -c core.autocrlf=false https://github.com/MothMaux/uhd-oc --depth 1 uhd
     cd uhd
     $uhdOcCommit = "83d6440eaefbc5546057e0af57b30cc9be778ae6"
     if ((git rev-parse HEAD).Trim() -ne $uhdOcCommit) {
