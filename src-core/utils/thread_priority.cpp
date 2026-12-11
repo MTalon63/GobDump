@@ -80,8 +80,10 @@ namespace satdump
         if (nice == 0)
             return;
 
-#ifdef SATDUMP_WIN32_THREADS
+#ifdef _WIN32
         // Windows has no nice levels; map the sign onto a relative priority class.
+        // This applies to MinGW too: it builds against pthreads, which gives us the
+        // rest of this file, but it has no setpriority()/SYS_gettid.
         const int prio = nice < 0 ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_BELOW_NORMAL;
         if (SetThreadPriority(GetCurrentThread(), prio) == 0)
             logger->warn("Could not set stream thread priority. Continuing at the default priority.");
