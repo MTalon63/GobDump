@@ -67,6 +67,18 @@ endif()
 
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/deps")
+
+    # libuhd and the other SDR libraries come from the distro, but rtl-sdr cannot: Ubuntu
+    # still ships 2.0.1/2.0.2, which predates the RTL-SDR Blog V4L. linux/build_deps.sh puts
+    # the pinned release in deps/ and the plugin links that copy, so it has to be installed
+    # alongside GobDump or the installed binary would load the distro's older library instead.
+    if(EXISTS "${CMAKE_SOURCE_DIR}/deps/lib/librtlsdr.so.2.0.3")
+        install(FILES "${CMAKE_SOURCE_DIR}/deps/lib/librtlsdr.so.2.0.3"
+                DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(CODE "file(CREATE_LINK librtlsdr.so.2.0.3
+                              \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/librtlsdr.so.0\"
+                              SYMBOLIC)")
+    endif()
 endif()
 
 # $ORIGIN RUNPATH so installed binaries/plugins find the core lib under any prefix.

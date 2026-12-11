@@ -219,8 +219,15 @@ if(!$is_arm) {
 }
 
 # RTL-SDR
-git clone https://github.com/rtlsdrblog/rtl-sdr-blog --depth 1 -b master
+# Pinned in deps-versions.env: this fork is tracked by commit rather than by release tag, and
+# an unpinned master would let a release build pick up whatever landed that week. The fork is
+# preferred here because it is what rtl-sdr.com ships for the Blog V4/V4L on Windows.
+$rtlSdrCommit = ((Get-Content "$PSScriptRoot/../deps-versions.env" |
+    Where-Object { $_ -match '^RTL_SDR_COMMIT=' }) -replace '^RTL_SDR_COMMIT=', '').Trim()
+if (-not $rtlSdrCommit) { throw "RTL_SDR_COMMIT is missing from deps-versions.env" }
+git clone https://github.com/rtlsdrblog/rtl-sdr-blog
 cd rtl-sdr-blog
+git -c advice.detachedHead=false checkout $rtlSdrCommit
 mkdir build
 cd build
 cmake $cmake_params .. -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_POLICY_VERSION_MINIMUM="3.5" -DLIBUSB_INCLUDE_DIRS="$output_folder_fwd/include/libusb-1.0" -DLIBUSB_LIBRARIES="$output_folder_fwd/lib/usb-1.0.lib" -DTHREADS_PTHREADS_LIBRARY="$output_folder_fwd/lib/pthreadVC3.lib" -DTHREADS_PTHREADS_INCLUDE_DIR="$output_folder_fwd/include/"

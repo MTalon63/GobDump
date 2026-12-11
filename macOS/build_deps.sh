@@ -79,9 +79,15 @@ cd ../../..
 rm -rf airspyhf
 
 echo "Building RTL-SDR..."
-# 2.0.3 is the first release that knows the RTL-SDR Blog V4L (R828S tuner, which
-# reports itself as an R820T-family part and is identified by its EEPROM strings).
-git clone https://github.com/osmocom/rtl-sdr --depth 1 -b v2.0.3
+# Version comes from deps-versions.env, so Android, Linux, macOS and Windows ship the same
+# pin. 2.0.3 is the first release that knows the RTL-SDR Blog V4L (the R828S tuner reports
+# itself as an R820T-family part and is identified by its EEPROM strings).
+RTL_SDR_TAG="$(sed -n 's/^RTL_SDR_TAG=//p' "$output_dir/../deps-versions.env" | tr -d '\r')"
+if [ -z "$RTL_SDR_TAG" ]; then
+    echo "error: RTL_SDR_TAG is missing from deps-versions.env" >&2
+    exit 1
+fi
+git clone https://github.com/osmocom/rtl-sdr --depth 1 -b "$RTL_SDR_TAG"
 cd rtl-sdr
 mkdir build && cd build
 cmake $build_args -DLIBUSB_INCLUDE_DIRS=$libusb_include -DLIBUSB_LIBRARIES=$libusb_lib ..

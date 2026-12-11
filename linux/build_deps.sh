@@ -30,6 +30,32 @@ else
     echo "BirriaSDR already built at $output_dir, skipping."
 fi
 
+# rtl-sdr: Ubuntu still ships 2.0.1/2.0.2, which predates the RTL-SDR Blog V4L (see
+# deps-versions.env), so the pinned release is built here and linked out of deps/ instead.
+RTL_SDR_TAG="$(sed -n 's/^RTL_SDR_TAG=//p' "$REPO_DIR/deps-versions.env" | tr -d '\r')"
+if [ -z "$RTL_SDR_TAG" ]; then
+    echo "error: RTL_SDR_TAG is missing from deps-versions.env" >&2
+    exit 1
+fi
+
+if [ -f "$output_dir/.rtlsdr-built" ] && [ "$(cat "$output_dir/.rtlsdr-built")" = "$RTL_SDR_TAG" ]; then
+    echo "rtl-sdr $RTL_SDR_TAG already built at $output_dir, skipping."
+else
+    echo "Building rtl-sdr $RTL_SDR_TAG..."
+    mkdir -p "$working_dir" "$output_dir"
+    rm -rf "$working_dir/rtl-sdr"
+    git clone --depth 1 -b "$RTL_SDR_TAG" https://github.com/osmocom/rtl-sdr "$working_dir/rtl-sdr"
+    cmake -S "$working_dir/rtl-sdr" -B "$working_dir/rtl-sdr/build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$output_dir" \
+        -DDETACH_KERNEL_DRIVER=ON
+    cmake --build "$working_dir/rtl-sdr/build" --parallel "$(nproc)"
+    cmake --install "$working_dir/rtl-sdr/build"
+    rm -rf "$working_dir/rtl-sdr"
+    echo "$RTL_SDR_TAG" > "$output_dir/.rtlsdr-built"
+    echo "rtl-sdr $RTL_SDR_TAG installed to $output_dir"
+fi
+
 if [ "${GOBDUMP_UHD_NO_PATCH:-0}" = "1" ]; then
     UHD_VARIANT=vanilla
 else
