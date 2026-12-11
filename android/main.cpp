@@ -11,7 +11,7 @@
 #include <unistd.h>
 extern "C" __attribute__((visibility("default"))) JNIEXPORT void JNICALL Java_eu_mrtalon_gobdump_MainActivity_nativeOnUsbPermissionGranted(JNIEnv *, jobject)
 {
-    satdump::refresh_sdr_sources_requested.store(true);
+    satdump::request_sdr_refresh();
 }
 
 // Data

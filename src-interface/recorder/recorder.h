@@ -78,8 +78,10 @@ namespace satdump
         float fft_min = -1;
         float fft_avgn = -1;
     };
-    // Set from the Android USB-permission callback (JNI) to ask the recorder to re-scan SDR sources.
-    extern std::atomic<bool> refresh_sdr_sources_requested;
+    // Raised by Android's USB-permission callback to ask the recorder to re-scan SDR sources.
+    // Functions rather than an exported variable: MSVC refuses to define imported data (C2491).
+    void request_sdr_refresh();
+    bool take_sdr_refresh_request();
     class RecorderApplication : public handlers::Handler
     {
     public:

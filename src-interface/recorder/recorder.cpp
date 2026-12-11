@@ -23,7 +23,11 @@
 
 namespace satdump
 {
-    std::atomic<bool> refresh_sdr_sources_requested{false};
+    static std::atomic<bool> sdr_refresh_requested{false};
+
+    void request_sdr_refresh() { sdr_refresh_requested.store(true); }
+
+    bool take_sdr_refresh_request() { return sdr_refresh_requested.exchange(false); }
 
     RecorderApplication::RecorderApplication(nlohmann::json cli_set) : handlers::Handler(), pipeline_selector(true)
     {
@@ -464,7 +468,7 @@ namespace satdump
             ImGui::SameLine();
             // Refresh on button press, or when the Android USB-permission callback flagged it (the
             // one-shot flag is cleared here via exchange, so it triggers exactly once).
-            if (ImGui::Button(u8" \uead2 ") || (!assume_started && refresh_sdr_sources_requested.exchange(false)))
+            if (ImGui::Button(u8" \uead2 ") || (!assume_started && take_sdr_refresh_request()))
             {
                 // Same reason: enumeration probes every plugin and blocks on the hardware.
                 start_sdr_probe();
