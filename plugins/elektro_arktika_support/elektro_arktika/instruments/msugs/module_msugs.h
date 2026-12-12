@@ -35,6 +35,7 @@ namespace elektro_arktika
             bool project_vis2 = false;
             bool fill_missing = false;
             bool flip_180 = false;
+            bool trim_calibration_stripes = false;
             int filler_timeout = -1;
             std::atomic<time_t> last_valid_frame_time{0};
             std::atomic<bool> filler_reported{false};

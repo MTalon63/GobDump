@@ -39,6 +39,12 @@
                 "name": "Upside down (rotate 180°)",
                 "description": "Rotate the aligned MSU-GS products 180 degrees after layer alignment. Some downlinks arrive upside down; aligning first keeps the pixel-based calibration valid."
             },
+            "trim_calibration_stripes": {
+                "type": "bool",
+                "value": false,
+                "name": "Trim calibration stripes",
+                "description": "Crop the fixed calibration ramp every scan starts with from the aligned MSU-GS products (per-detector and merged). Off by default; the stripe count is detected per scan and nothing below it is trimmed."
+            },
             "decode_ir": {
                 "type": "bool",
                 "value": false,
@@ -134,6 +140,12 @@
                 "value": false,
                 "name": "Upside down (rotate 180°)",
                 "description": "Rotate the aligned MSU-GS products 180 degrees after layer alignment. Some downlinks arrive upside down; aligning first keeps the pixel-based calibration valid."
+            },
+            "trim_calibration_stripes": {
+                "type": "bool",
+                "value": false,
+                "name": "Trim calibration stripes",
+                "description": "Crop the fixed calibration ramp every scan starts with from the aligned MSU-GS products (per-detector and merged). Off by default; the stripe count is detected per scan and nothing below it is trimmed."
             },
             "decode_ir": {
                 "type": "bool",

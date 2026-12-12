@@ -510,6 +510,46 @@ namespace elektro_arktika
                 return true;
             }
 
+            /// Calibration lines at the very start of every MSU-GS scan are all identical copies of
+            /// the first row (a level ramp). Count them so downstream products can be trimmed back
+            /// to real imagery. A blank/uniform first row is not calibration and is never trimmed.
+            int countCalibrationStripes(const image::Image &img)
+            {
+                const int height = (int)img.height();
+                const int width = (int)img.width();
+                if (height < 32 || width < 2 || img.raw_data() == nullptr)
+                    return 0;
+
+                // Channel 0 lives at the start of the planar buffer, so one row of it can be
+                // compared without copying the image.
+                const bool wide = img.depth() > 8;
+                const size_t row_bytes = (size_t)width * (wide ? 2 : 1);
+                const unsigned char *first_row = (const unsigned char *)img.raw_data();
+                auto pixel = [first_row, wide](int x) -> int
+                {
+                    return wide ? ((const uint16_t *)first_row)[x] : first_row[x];
+                };
+
+                int min_value = pixel(0), max_value = min_value;
+                for (int x = 1; x < width; x++)
+                {
+                    const int v = pixel(x);
+                    min_value = std::min(min_value, v);
+                    max_value = std::max(max_value, v);
+                }
+                if (max_value - min_value < 8)
+                    return 0;
+
+                int rows = 1;
+                for (; rows < height && rows < 2048; rows++)
+                    if (memcmp(first_row + (size_t)rows * row_bytes, first_row, row_bytes) != 0)
+                        break;
+
+                // A couple of equal rows are a coincidence, not a calibration block, and an
+                // image that is one ramp all the way down has nothing left to save.
+                return (rows >= 32 && rows < height) ? rows : 0;
+            }
+
             /// Align one scan's three raw channels into crop_height-row aligned channels.
             bool alignScan(const image::Image &ch1, const image::Image &ch2, const image::Image &ch3,
                            const RDASLayerCalibration &cal, std::vector<image::Image> &out)
@@ -748,6 +788,32 @@ namespace elektro_arktika
                 vis2_ok = alignScan(*images.vis2_ch1, *images.vis2_ch2, *images.vis2_ch3, calibration.vis2, vis2_aligned);
             }
 
+            // The scan starts with a block of calibration lines. They sit at the top of the final
+            // image, but they must stay in place while the layers are aligned and merged: the
+            // calibration affines and merge ROIs are expressed in full-frame coordinates, so
+            // cropping earlier moves the pixels the alignment depends on. Trim the finished
+            // product instead.
+            int stripe_rows = 0;
+            if (options.trim_calibration_stripes)
+            {
+                const int vis1_stripes = images.vis1_ch1 ? countCalibrationStripes(*images.vis1_ch1) : 0;
+                const int vis2_stripes = images.vis2_ch1 ? countCalibrationStripes(*images.vis2_ch1) : 0;
+                if (vis1_stripes > 0 && vis2_stripes > 0)
+                    stripe_rows = std::max(vis1_stripes, vis2_stripes);
+                else if (vis1_stripes != vis2_stripes)
+                    logger->warn("RDAS aligner: calibration stripes found in only one scan (" +
+                                 std::to_string(vis1_stripes) + " / " + std::to_string(vis2_stripes) +
+                                 "), not trimming");
+            }
+
+            auto trim_calibration_stripes = [&](std::vector<image::Image> &imgs)
+            {
+                if (stripe_rows <= 0)
+                    return;
+                for (auto &img : imgs)
+                    img.crop(0, stripe_rows, img.width(), img.height());
+            };
+
             bool can_merge = vis1_ok && vis2_ok;
             for (int c = 0; c < 3 && can_merge; c++)
                 can_merge = validRoi(calibration.vis1, vis1_aligned[c]) && validRoi(calibration.vis2, vis2_aligned[c]);
@@ -768,6 +834,13 @@ namespace elektro_arktika
                     vis2_aligned[c].clear();
                 }
 
+                if (stripe_rows > 0)
+                {
+                    logger->log(slog::LOG_INFO, "RDAS aligner: trimming " + std::to_string(stripe_rows) +
+                                                    " calibration lines from the top of the merged product");
+                    trim_calibration_stripes(merged);
+                }
+
                 apply_flip(merged);
                 const double ts = options.vis1_timestamp > 0 ? options.vis1_timestamp : options.vis2_timestamp;
                 result.products.push_back(saveAlignedProduct(options.output_directory, "MSUGS_VIS_Aligned",
@@ -779,6 +852,7 @@ namespace elektro_arktika
             {
                 if (vis1_ok)
                 {
+                    trim_calibration_stripes(vis1_aligned);
                     apply_flip(vis1_aligned);
                     result.products.push_back(saveAlignedProduct(options.output_directory, "MSUGS_VIS-1_Aligned",
                                                                  options.product_source, options.vis1_timestamp,
@@ -787,6 +861,7 @@ namespace elektro_arktika
 
                 if (vis2_ok)
                 {
+                    trim_calibration_stripes(vis2_aligned);
                     apply_flip(vis2_aligned);
                     result.products.push_back(saveAlignedProduct(options.output_directory, "MSUGS_VIS-2_Aligned",
                                                                  options.product_source, options.vis2_timestamp,
