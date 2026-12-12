@@ -12,21 +12,25 @@ namespace satdump
 {
     namespace products
     { // TODOREWORK?
-        void process_product_with_handler(std::shared_ptr<Product> p, std::string directory)
+        void process_product_with_handler(std::shared_ptr<Product> p, std::string directory, std::string product_id)
         {
             std::shared_ptr<handlers::ProductHandler> handler = handlers::getProductHandlerForProduct(p);
 
             bool use_preset_cache = p->d_use_preset_cache;
 
             auto instr_cfg = handler->getInstrumentCfg();
+
+            if (!handlers::autogen_allows_product(instr_cfg, product_id))
+            {
+                logger->debug("No autogen composite for product " + product_id + " of instrument " + p->instrument_name);
+                return;
+            }
             if (instr_cfg.contains("presets"))
             {
                 for (auto &cfg : instr_cfg["presets"])
                 {
                     // TODOREWORK REMOVE THIS ASAP!!!!!!
-                    if (!cfg.contains("autogen"))
-                        continue;
-                    if (!cfg["autogen"].get<bool>())
+                    if (!cfg.contains("autogen") || !cfg["autogen"].is_boolean() || !cfg["autogen"].get<bool>())
                         continue;
 
                     // Verify all required channels exist before running handler->process(),

@@ -119,6 +119,14 @@ namespace satdump
         std::shared_ptr<ProductHandler> getProductHandlerForProduct(std::shared_ptr<products::Product> product, bool dataset_mode = false);
 
         /** @brief Whether any preset in the instrument config has "autogen": true; no handler is built. */
-        bool has_autogen_preset_for(std::string instrument_name);
+        bool has_autogen_preset_for(std::string instrument_name, std::string product_id = "");
+
+        /**
+         * @brief Whether an instrument's autogen_products list (if any) allows
+         * composites to be generated from the given product directory.
+         * An empty product_id means the caller has no product context and is
+         * not filtered.
+         */
+        bool autogen_allows_product(const nlohmann::ordered_json &instrument_cfg, const std::string &product_id);
     } // namespace handlers
 } // namespace satdump

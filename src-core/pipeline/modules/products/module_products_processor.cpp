@@ -48,7 +48,7 @@ namespace satdump
                     // Skip no-autogen products; image load costs ~197 MiB and is discarded.
                     {
                         auto meta = satdump::products::loadProduct(pro_path, false);
-                        if (!satdump::handlers::has_autogen_preset_for(meta->instrument_name))
+                        if (!satdump::handlers::has_autogen_preset_for(meta->instrument_name, d))
                         {
                             logger->debug("No autogen preset for " + meta->instrument_name + ", skipping image load");
                             continue;
@@ -56,7 +56,7 @@ namespace satdump
                     }
 
                     auto prod = satdump::products::loadProduct(pro_path);
-                    satdump::products::process_product_with_handler(prod, pro_dir);
+                    satdump::products::process_product_with_handler(prod, pro_dir, d);
                 }
 #endif
                 }

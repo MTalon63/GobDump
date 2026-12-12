@@ -1,5 +1,10 @@
 {
     "name": "MSU-GS Visible",
+    // Per-detector halves (raw or aligned) only cover one side of the scan, so only the aligner's
+    // merged product is a valid composite source.
+    "autogen_products": [
+        "MSUGS_VIS_Aligned"
+    ],
     "presets": [
         {
             "name": "AVHRR 221 False Color",
