@@ -348,7 +348,7 @@ namespace satdump
                             if (this_tle.has_value())
                                 name = this_tle->name;
                             name += " - " + format_notated(dl.frequency, "Hz");
-                            add_vfo_live(id, name, dl.frequency, dl.pipeline_selector->selected_pipeline, dl.pipeline_selector->getParameters());
+                            add_vfo_live(id, name, dl.frequency, dl.pipeline_selector->selected_pipeline, dl.pipeline_selector->getParameters(), autotrack_cfg.select_started_pipeline);
                         }
 
                         if (dl.record)
@@ -392,6 +392,9 @@ namespace satdump
                         pipeline_selector.setParameters(obj.downlinks[0].pipeline_selector->getParameters());
                         pipeline_selector.selected_pipeline.steps = obj.downlinks[0].pipeline_selector->selected_pipeline.steps;
                         start_processing();
+
+                        if (autotrack_cfg.select_started_pipeline)
+                            requestFocusTab("##live");
                     }
 
                     if (obj.downlinks[0].record)

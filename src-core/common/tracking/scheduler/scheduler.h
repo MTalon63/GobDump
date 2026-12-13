@@ -19,6 +19,8 @@ namespace satdump
         bool stop_sdr_when_idle = false;
         bool multi_mode = false;
         bool use_localtime = false;
+        // Bring the processing tab of a pipeline started by Autotrack to the front (GUI only).
+        bool select_started_pipeline = false;
 // Seconds between RDAS downlink slots, per NORAD. 900 = 15 minutes.
         std::map<int, int> rdas_slot_seconds = {
             {41105, 900},
@@ -46,6 +48,7 @@ namespace satdump
         j["stop_sdr_when_idle"] = v.stop_sdr_when_idle;
         j["multi_mode"] = v.multi_mode;
         j["use_localtime"] = v.use_localtime;
+        j["select_started_pipeline"] = v.select_started_pipeline;
         j["rdas_slot_seconds"] = nlohmann::ordered_json::object();
         for (auto &p : v.rdas_slot_seconds)
             j["rdas_slot_seconds"][std::to_string(p.first)] = p.second;
@@ -67,6 +70,8 @@ namespace satdump
             v.multi_mode = j["multi_mode"];
         if (j.contains("use_localtime"))
             v.use_localtime = j["use_localtime"];
+        if (j.contains("select_started_pipeline") && j["select_started_pipeline"].is_boolean())
+            v.select_started_pipeline = j["select_started_pipeline"].get<bool>();
         if (j.contains("rdas_slot_seconds") && j["rdas_slot_seconds"].is_object())
             for (auto &p : j["rdas_slot_seconds"].items())
                 try

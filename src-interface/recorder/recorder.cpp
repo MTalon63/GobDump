@@ -1058,11 +1058,12 @@ namespace satdump
 
         if (vfo_list.size() > 0)
         {
+            const std::string focus_tab = takeFocusTab();
             if (ImGui::BeginTabBar("VFO TabBar", ImGuiTabBarFlags_None))
             {
                 if (is_processing)
                 {
-                    if (ImGui::BeginTabItem(_("Live Processing")))
+                    if (ImGui::BeginTabItem(_("Live Processing"), nullptr, focus_tab == "##live" ? ImGuiTabItemFlags_SetSelected : 0))
                     {
                         float y_pos = ImGui::GetCursorPosY(); //+ 35 * ui_scale;
                         float live_width = recorder_size_x + 16 * ui_scale;
@@ -1095,7 +1096,7 @@ namespace satdump
                 vfos_mtx.lock();
                 for (auto &vfo : vfo_list)
                 {
-                    if (ImGui::BeginTabItem(vfo.name.c_str()))
+                    if (ImGui::BeginTabItem(vfo.name.c_str(), nullptr, vfo.id == focus_tab ? ImGuiTabItemFlags_SetSelected : 0))
                     {
                         if (vfo.selected_pipeline.id != "")
                         {

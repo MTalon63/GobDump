@@ -249,9 +249,17 @@ namespace satdump
         std::mutex vfos_mtx;
         std::vector<VFOInfo> vfo_list;
 
+        // Pending "show this processing tab" request, filled by Autotrack when it starts a
+        // pipeline and consumed by the next draw. "##live" selects the main Live Processing tab.
+        std::mutex focus_tab_mtx;
+        std::string focus_tab;
+
         std::vector<uint64_t> event_handler_ids;
 
-        void add_vfo_live(std::string id, std::string name, double freq, pipeline::Pipeline vpipeline, nlohmann::json vpipeline_params);
+        void requestFocusTab(std::string id);
+        std::string takeFocusTab();
+
+        void add_vfo_live(std::string id, std::string name, double freq, pipeline::Pipeline vpipeline, nlohmann::json vpipeline_params, bool focus = false);
         void add_vfo_reco(std::string id, std::string name, double freq, dsp::BasebandType type, int decimation = -1);
         void del_vfo(std::string id);
 
