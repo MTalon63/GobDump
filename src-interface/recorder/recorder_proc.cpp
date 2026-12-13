@@ -111,7 +111,16 @@ namespace satdump
             fft_plot->bandwidth = get_samplerate();
 
             splitter->input_stream = current_decimation > 1 ? decim_ptr->output_stream : source_ptr->output_stream;
+
+            // The FFT and file sink workers leave their loops on end-of-stream, which happens
+            // when the SDR is stopped or the cable is pulled. Restart them with the splitter:
+            // otherwise the splitter's outputs have no reader, and it blocks in swap() as soon
+            // as its buffer queue fills (frozen FFT, then a hang on the next Stop).
+            fft->stop();
+            file_sink->stop();
             splitter->start();
+            fft->start();
+            file_sink->start();
             is_started = true;
         }
         catch (std::runtime_error &e)

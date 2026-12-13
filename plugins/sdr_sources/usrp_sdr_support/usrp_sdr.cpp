@@ -2,7 +2,9 @@
 #include "init.h"
 #include "core/config.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <thread>
 
 // Advanced mode gates the diagnostic UI (and the overclock switch) across the app. Read it from the
 // same config node the settings panel writes, so the plugin does not need to link against the
@@ -46,10 +48,13 @@ void USRPSource::set_gains()
 
 void USRPSource::open_sdr()
 {
+    auto find_devices = []()
+    { return uhd::device::find(uhd::device_addr_t()); };
+
     uhd::device_addrs_t devlist;
     try
     {
-        devlist = uhd::device::find(uhd::device_addr_t());
+        devlist = find_devices();
     }
     catch (const std::exception &e)
     {
@@ -64,6 +69,26 @@ void USRPSource::open_sdr()
     catch (const std::exception &)
     {
         throw satdump_exception("Invalid USRP device index!");
+    }
+
+    // A B2xx that has just been plugged back in still has to download its FX3 firmware. The
+    // first enumeration can trigger that download and still come back empty (or without the
+    // board), and the board then re-enumerates a few seconds later. Wait for it here instead
+    // of failing Start: otherwise the first Start after a cable pull does nothing and the
+    // source has to be re-selected before the FPGA image is loaded.
+    for (int attempt = 0; attempt < 20 && (devlist.empty() || device_id >= (int)devlist.size()); attempt++)
+    {
+        if (device_id < 0)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        try
+        {
+            devlist = find_devices();
+        }
+        catch (const std::exception &e)
+        {
+            throw satdump_exception("Could not enumerate USRP devices: " + std::string(e.what()));
+        }
     }
 
     if (device_id < 0 || device_id >= (int)devlist.size())
