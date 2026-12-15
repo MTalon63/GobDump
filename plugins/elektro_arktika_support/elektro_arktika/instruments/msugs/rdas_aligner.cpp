@@ -15,7 +15,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <limits>
@@ -510,9 +509,10 @@ namespace elektro_arktika
                 return true;
             }
 
-            /// Calibration lines at the very start of every MSU-GS scan are all identical copies of
-            /// the first row (a level ramp). Count them so downstream products can be trimmed back
-            /// to real imagery. A blank/uniform first row is not calibration and is never trimmed.
+            /// Calibration lines at the very start of every MSU-GS scan are copies of a fixed
+            /// level ramp. They may be preceded by a few blank lines, and individual lines can
+            /// carry a stray pixel, so skip blank rows and compare rows with a small tolerance.
+            /// A uniform frame is not calibration and is never trimmed.
             int countCalibrationStripes(const image::Image &img)
             {
                 const int height = (int)img.height();
@@ -525,29 +525,64 @@ namespace elektro_arktika
                 const bool wide = img.depth() > 8;
                 const size_t row_bytes = (size_t)width * (wide ? 2 : 1);
                 const unsigned char *first_row = (const unsigned char *)img.raw_data();
-                auto pixel = [first_row, wide](int x) -> int
+                auto row_pixel = [wide](const unsigned char *row, int x) -> int
                 {
-                    return wide ? ((const uint16_t *)first_row)[x] : first_row[x];
+                    return wide ? ((const uint16_t *)row)[x] : row[x];
                 };
 
-                int min_value = pixel(0), max_value = min_value;
-                for (int x = 1; x < width; x++)
+                // The ramp is not necessarily the first row: the scan can start with a short
+                // blank block. Find the first row that actually carries the ramp. Require a
+                // substantial part of the row to vary so a stray hot pixel is not mistaken for it.
+                int first_stripe = -1;
+                for (int y = 0; y < height && first_stripe < 0; y++)
                 {
-                    const int v = pixel(x);
-                    min_value = std::min(min_value, v);
-                    max_value = std::max(max_value, v);
+                    const unsigned char *row = first_row + (size_t)y * row_bytes;
+                    int min_value = row_pixel(row, 0), max_value = min_value;
+                    for (int x = 1; x < width; x++)
+                    {
+                        const int v = row_pixel(row, x);
+                        min_value = std::min(min_value, v);
+                        max_value = std::max(max_value, v);
+                    }
+                    if (max_value - min_value < 8)
+                        continue;
+
+                    int non_uniform = 0;
+                    for (int x = 0; x < width; x++)
+                        if (row_pixel(row, x) > min_value + 8)
+                            non_uniform++;
+                    if (non_uniform >= width / 16)
+                        first_stripe = y;
                 }
-                if (max_value - min_value < 8)
+
+                if (first_stripe < 0)
                     return 0;
 
+                const unsigned char *stripe = first_row + (size_t)first_stripe * row_bytes;
+                auto row_matches = [&](const unsigned char *row)
+                {
+                    const int max_different = std::max(2, width / 256);
+                    int different = 0;
+                    for (int x = 0; x < width; x++)
+                    {
+                        int diff = row_pixel(row, x) - row_pixel(stripe, x);
+                        if (diff < 0)
+                            diff = -diff;
+                        if (diff > 8 && ++different > max_different)
+                            return false;
+                    }
+                    return true;
+                };
+
                 int rows = 1;
-                for (; rows < height && rows < 2048; rows++)
-                    if (memcmp(first_row + (size_t)rows * row_bytes, first_row, row_bytes) != 0)
+                for (; first_stripe + rows < height && rows < 2048; rows++)
+                    if (!row_matches(first_row + (size_t)(first_stripe + rows) * row_bytes))
                         break;
 
                 // A couple of equal rows are a coincidence, not a calibration block, and an
-                // image that is one ramp all the way down has nothing left to save.
-                return (rows >= 32 && rows < height) ? rows : 0;
+                // image that is one ramp all the way down has nothing left to save. Include the
+                // blank lines before the ramp in the trimmed height.
+                return (rows >= 32 && first_stripe + rows < height) ? first_stripe + rows : 0;
             }
 
             /// Align one scan's three raw channels into crop_height-row aligned channels.
@@ -804,6 +839,12 @@ namespace elektro_arktika
                     logger->warn("RDAS aligner: calibration stripes found in only one scan (" +
                                  std::to_string(vis1_stripes) + " / " + std::to_string(vis2_stripes) +
                                  "), not trimming");
+
+                if (stripe_rows > 0)
+                    logger->info("RDAS aligner: detected " + std::to_string(stripe_rows) +
+                                 " calibration lines at the top of the scan");
+                else
+                    logger->info("RDAS aligner: no calibration stripes to trim");
             }
 
             auto trim_calibration_stripes = [&](std::vector<image::Image> &imgs)
@@ -852,6 +893,9 @@ namespace elektro_arktika
             {
                 if (vis1_ok)
                 {
+                    if (stripe_rows > 0)
+                        logger->info("RDAS aligner: trimming " + std::to_string(stripe_rows) +
+                                     " calibration lines from the top of the VIS1 product");
                     trim_calibration_stripes(vis1_aligned);
                     apply_flip(vis1_aligned);
                     result.products.push_back(saveAlignedProduct(options.output_directory, "MSUGS_VIS-1_Aligned",
@@ -861,6 +905,9 @@ namespace elektro_arktika
 
                 if (vis2_ok)
                 {
+                    if (stripe_rows > 0)
+                        logger->info("RDAS aligner: trimming " + std::to_string(stripe_rows) +
+                                     " calibration lines from the top of the VIS2 product");
                     trim_calibration_stripes(vis2_aligned);
                     apply_flip(vis2_aligned);
                     result.products.push_back(saveAlignedProduct(options.output_directory, "MSUGS_VIS-2_Aligned",
