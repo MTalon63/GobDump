@@ -20,6 +20,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.hardware.usb.UsbManager
 
 import android.Manifest;
 import androidx.core.content.PermissionChecker;
@@ -69,12 +70,36 @@ class MainActivity : NativeActivity(), TextWatcher {
 
     private var ACTION_USB_PERMISSION = "libusb.android.USB_PERMISSION";
 
+    private val usbManager: UsbManager
+        get() = getSystemService(Context.USB_SERVICE) as UsbManager
+
+    // Device names we know we are allowed to open. Used to tell "the user just allowed this
+    // device" from "the user dismissed the dialog" without trusting the broadcast's extra.
+    private var permittedDevices: Set<String> = emptySet()
+
+    private fun currentlyPermittedDevices(): Set<String> =
+        usbManager.deviceList.values
+            .filter { usbManager.hasPermission(it) }
+            .map { it.deviceName }
+            .toSet()
+
     private var usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (ACTION_USB_PERMISSION == intent.action) {
                 synchronized(this) {
-                    Log.i(TAG, "USB permission reply received; refreshing SDR sources")
-                    nativeOnUsbPermissionGranted()
+                    // This broadcast is delivered whether the user allowed the device or
+                    // dismissed the dialog, and some vendor builds leave EXTRA_PERMISSION_GRANTED
+                    // unset or false even on allow (seen on OxygenOS), so ask UsbManager what we
+                    // actually have instead of trusting the extra. Refreshing only when the set of
+                    // permitted devices grew keeps a cancel quiet (otherwise: dialog -> cancel ->
+                    // refresh -> enumeration -> dialog) while still catching a real grant.
+                    val grantedExtra = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    val now = currentlyPermittedDevices()
+                    val newlyGranted = (now - permittedDevices).isNotEmpty()
+                    permittedDevices = now
+                    Log.i(TAG, "USB permission reply received (extra=$grantedExtra, newly granted=$newlyGranted)")
+                    if (grantedExtra || newlyGranted)
+                        nativeOnUsbPermissionGranted()
                 }
             }
         }
@@ -86,6 +111,10 @@ class MainActivity : NativeActivity(), TextWatcher {
 
     public override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Whatever is already allowed when the app starts (a board plugged in during the previous
+        // session stays authorised) is the baseline, so only a grant that happens while we are
+        // running counts as "the list should be re-read".
+        permittedDevices = currentlyPermittedDevices()
 
         // Ask for required permissions, without these the app cannot run.
         checkAndAsk(Manifest.permission.WRITE_EXTERNAL_STORAGE);
@@ -185,6 +214,16 @@ class MainActivity : NativeActivity(), TextWatcher {
 
     public fun get_plugins_directory() : String {
         return getApplicationInfo().nativeLibraryDir;
+    }
+
+    // UHD is handed this through UHD_IMAGES_DIR. It sits in the app's external files
+    // directory so the firmware and FPGA images can be copied over USB/MTP.
+    public fun get_uhd_images_directory() : String {
+        val dir = java.io.File(getExternalFilesDir(null), "uhd_images");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir.absolutePath;
     }
 
     public fun get_dpi() : Float {

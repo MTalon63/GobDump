@@ -80,6 +80,7 @@ namespace elektro_arktika
             project_vis2 = parameters.contains("project_vis2") ? parameters["project_vis2"].get<bool>() : false;
             fill_missing = parameters.contains("fill_missing") ? parameters["fill_missing"].get<bool>() : false;
             flip_180 = parameters.contains("flip_180") ? parameters["flip_180"].get<bool>() : false;
+            trim_calibration_stripes = parameters.contains("trim_calibration_stripes") ? parameters["trim_calibration_stripes"].get<bool>() : false;
             filler_timeout = parameters.contains("filler_timeout") ? parameters["filler_timeout"].get<int>() : -1;
             filler_timeout = std::clamp(filler_timeout, -1, 600);
             max_fill_lines = parameters.contains("max_fill_lines") ? parameters["max_fill_lines"].get<size_t>() : 50;
@@ -476,6 +477,7 @@ namespace elektro_arktika
                 rdas_options.satellite = std::string(is_arktika ? "M" : "L") + std::to_string(sat_num);
                 rdas_options.recalibrate = recalibrate_aligner.load();
                 rdas_options.flip_180 = flip_180;
+                rdas_options.trim_calibration_stripes = trim_calibration_stripes;
                 rdas_options.output_directory = dataset_dir;
                 rdas_options.product_source = sat_name;
                 rdas_options.vis1_timestamp = meanValidTimestamp(vis1_reader.timestamps);

@@ -46,6 +46,10 @@ protected:
     uhd::gain_range_t gain_range;
 
     bool use_device_rates = false;
+    // The 61.44 Msps stock limit belongs to the AD9361-based B2xx boards only (B200, B210,
+    // B200mini, B205mini). B3xx, X- and N-series boards run their master clock above it as
+    // shipped, so neither the cap nor the overclock switch applies to them.
+    bool is_b2xx = false;
 
     satdump::widgets::DoubleList samplerate_widget;
 

@@ -1,4 +1,5 @@
 #include "recorder.h"
+#include "../settings.h"
 #include "common/tracking/scheduler/rdas_filler.h"
 #include "common/utils.h"
 #include "common/widgets/frequency_input.h"
@@ -22,7 +23,11 @@
 
 namespace satdump
 {
-    std::atomic<bool> refresh_sdr_sources_requested{false};
+    static std::atomic<bool> sdr_refresh_requested{false};
+
+    void request_sdr_refresh() { sdr_refresh_requested.store(true); }
+
+    bool take_sdr_refresh_request() { return sdr_refresh_requested.exchange(false); }
 
     RecorderApplication::RecorderApplication(nlohmann::json cli_set) : handlers::Handler(), pipeline_selector(true)
     {
@@ -245,6 +250,11 @@ namespace satdump
 
     RecorderApplication::~RecorderApplication()
     {
+        // A probe or open may still be in flight (it can be sitting in a permission
+        // dialog); joining is required, otherwise the thread outlives the object.
+        if (sdr_worker.joinable())
+            sdr_worker.join();
+
         for (uint64_t id : event_handler_ids)
             eventBus->unregister_handler(id);
         event_handler_ids.clear();
@@ -275,8 +285,173 @@ namespace satdump
             delete constellation_debug;
     }
 
+    // Runs the blocking part of enumeration on a worker, so a slow USB probe (or a
+    // permission dialog waiting for the user) never stalls the frame loop.
+    void RecorderApplication::start_sdr_probe()
+    {
+        if (sdr_worker_state.load() != 0)
+        {
+            // Do not drop it: on Android the refresh that follows a USB permission grant lands
+            // while the probe that popped the dialog is still in flight, and losing it leaves
+            // the device that just became usable out of the list until the user refreshes again.
+            sdr_probe_pending = true;
+            return;
+        }
+
+        if (sdr_worker.joinable())
+            sdr_worker.join();
+
+        sdr_worker_state = 1;
+        sdr_worker = std::thread([this]() {
+            try
+            {
+                auto probed = dsp::getAllAvailableSources();
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_sources = std::move(probed);
+                sdr_worker_error.clear();
+            }
+            catch (std::exception &e)
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_error = e.what();
+            }
+            sdr_worker_state = 2;
+        });
+    }
+
+    void RecorderApplication::start_sdr_open(int id)
+    {
+        if (sdr_worker_state.load() != 0 || id < 0 || id >= (int)sources.size())
+            return;
+
+        if (sdr_worker.joinable())
+            sdr_worker.join();
+
+        const dsp::SourceDescriptor descriptor = sources[id];
+        sdr_worker_state = 3;
+        sdr_worker = std::thread([this, descriptor]() {
+            try
+            {
+                auto opened = getSourceFromDescriptor(descriptor);
+                opened->open();
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_source = opened;
+                sdr_worker_name = descriptor.name;
+                sdr_worker_error.clear();
+            }
+            catch (std::runtime_error &e)
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_source.reset();
+                sdr_worker_error = e.what();
+            }
+            sdr_worker_state = 4;
+        });
+    }
+
+    // Picks up a finished probe or open on the UI thread and applies it.
+    void RecorderApplication::poll_sdr_worker()
+    {
+        const int state = sdr_worker_state.load();
+
+        if (state == 2)
+        {
+            std::vector<dsp::SourceDescriptor> probed;
+            std::string err;
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                probed = std::move(sdr_worker_sources);
+                err = sdr_worker_error;
+            }
+            if (sdr_worker.joinable())
+                sdr_worker.join();
+            sdr_worker_state = 0;
+
+            if (!err.empty())
+            {
+                logger->error("Could not enumerate SDRs: %s", err.c_str());
+                return;
+            }
+
+            sources = std::move(probed);
+
+            sdr_select_string.clear();
+            for (dsp::SourceDescriptor src : sources)
+            {
+                logger->debug("Device " + src.name);
+                sdr_select_string += src.name + '\0';
+            }
+
+            // Re-select the SDR last used so a hot-plug refresh keeps the user's device.
+            auto dcfg = db->get_user_json("recorder_sdr_settings");
+            if (sdr_wanted_name.empty() && dcfg.contains("last_used_sdr"))
+                sdr_wanted_name = dcfg["last_used_sdr"].get<std::string>();
+
+            // UHD only reports a B2xx once the FX3 firmware has been loaded, so the board is
+            // missing from the first enumeration and turns up in a later one, under the same
+            // name. Keep the wanted name rather than settling for whatever sits at index 0 -
+            // that fallback is what made a first open land on "File Source" and load no FPGA.
+            if (!sdr_wanted_name.empty())
+                for (int i = 0; i < (int)sources.size(); i++)
+                    if (sources[i].name == sdr_wanted_name)
+                        sdr_select_id = i;
+
+            while (sdr_select_id >= (int)sources.size())
+                sdr_select_id--;
+            if (sdr_select_id < 0 && !sources.empty())
+                sdr_select_id = 0;
+
+            // The selection does not fire the combo's change event, so nothing would open
+            // it - and opening is what loads the firmware and FPGA image. Re-open whenever
+            // the selection is not the device that is already open, which also covers the
+            // board appearing a few seconds after the first enumeration.
+            sdr_auto_open_pending = !sources.empty() && sources[sdr_select_id].name != sdr_opened_name;
+
+            // A probe was asked for while this one was running - run it now, so a device that
+            // appeared during the previous enumeration is picked up without a manual refresh.
+            if (sdr_probe_pending)
+            {
+                sdr_probe_pending = false;
+                start_sdr_probe();
+            }
+        }
+        else if (state == 4)
+        {
+            std::shared_ptr<dsp::DSPSampleSource> opened;
+            std::string err;
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                opened = std::move(sdr_worker_source);
+                err = sdr_worker_error;
+            }
+            if (sdr_worker.joinable())
+                sdr_worker.join();
+            sdr_worker_state = 0;
+
+            if (!opened)
+            {
+                sdr_error.set_message(style::theme.red, _("Could not open device!"));
+                logger->error("Could not open device! %s", err.c_str());
+                return;
+            }
+
+            sdr_opened_name = sdr_worker_name;
+            source_ptr = std::move(opened);
+            set_frequency(frequency_hz);
+            try_load_sdr_settings();
+        }
+    }
+
     void RecorderApplication::drawMenu()
     {
+        poll_sdr_worker();
+
+        if (sdr_auto_open_pending && !source_ptr && sdr_worker_state.load() == 0)
+        {
+            sdr_auto_open_pending = false;
+            start_sdr_open(sdr_select_id);
+        }
+
         bool assume_started = is_started;
         if (ImGui::CollapsingHeader(_("Source"), tracking_started_cli ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen))
         {
@@ -285,69 +460,18 @@ namespace satdump
                 style::beginDisabled();
             if (ImGui::Combo("##Source", &sdr_select_id, sdr_select_string.c_str()))
             {
-                // Try to open a device, if it doesn't work, we re-open a device we can
-                try
-                {
-                    source_ptr.reset();
-                    source_ptr = getSourceFromDescriptor(sources[sdr_select_id]);
-                    source_ptr->open();
-                }
-                catch (std::runtime_error &e)
-                {
-                    logger->error("Could not open device! %s", e.what());
-
-                    for (int i = 0; i < (int)sources.size(); i++)
-                    {
-                        try
-                        {
-                            source_ptr.reset();
-                            source_ptr = dsp::getSourceFromDescriptor(sources[i]);
-                            source_ptr->open();
-                            sdr_select_id = i;
-                            break;
-                        }
-                        catch (std::runtime_error &e)
-                        {
-                            logger->error(e.what());
-                        }
-                    }
-                }
-
-                set_frequency(frequency_hz);
-                try_load_sdr_settings();
+                sdr_wanted_name = (sdr_select_id >= 0 && sdr_select_id < (int)sources.size()) ? sources[sdr_select_id].name : "";
+                // Opening has to happen off the frame loop: it talks to the hardware, and
+                // on Android libusb blocks in a USB permission dialog until it is answered.
+                start_sdr_open(sdr_select_id);
             }
             ImGui::SameLine();
             // Refresh on button press, or when the Android USB-permission callback flagged it (the
             // one-shot flag is cleared here via exchange, so it triggers exactly once).
-            if (ImGui::Button(u8" \uead2 ") || (!assume_started && refresh_sdr_sources_requested.exchange(false)))
+            if (ImGui::Button(u8" \uead2 ") || (!assume_started && take_sdr_refresh_request()))
             {
-                sources = dsp::getAllAvailableSources();
-
-                sdr_select_string.clear();
-                for (dsp::SourceDescriptor src : sources)
-                {
-                    logger->debug("Device " + src.name);
-                    sdr_select_string += src.name + '\0';
-                }
-
-                // Re-select the SDR last used so a hot-plug refresh keeps the user's device.
-                auto dcfg = db->get_user_json("recorder_sdr_settings");
-                if (dcfg.contains("last_used_sdr"))
-                {
-                    std::string last_used_sdr = dcfg["last_used_sdr"].get<std::string>();
-                    for (int i = 0; i < (int)sources.size(); i++)
-                        if (sources[i].name == last_used_sdr)
-                            sdr_select_id = i;
-                }
-
-                while (sdr_select_id >= (int)sources.size())
-                    sdr_select_id--;
-
-                source_ptr.reset();
-                source_ptr = getSourceFromDescriptor(sources[sdr_select_id]);
-                source_ptr->open();
-                set_frequency(frequency_hz);
-                try_load_sdr_settings();
+                // Same reason: enumeration probes every plugin and blocks on the hardware.
+                start_sdr_probe();
             }
             /*
             if (ImGui::IsItemHovered())
@@ -589,6 +713,82 @@ namespace satdump
                 ImGui::Text(_("Size : %.2f MB"), file_written / 1e6);
             else
                 ImGui::Text(_("Size : %.2f GB"), file_written / 1e9);
+
+            // Write rate: instant (smoothed over UI frames) and average since recording started.
+            // Both, because they fail differently - a dying disk keeps a good average while the
+            // instant rate collapses, and a driver backlog shows a big instant burst with a
+            // lagging average. The file size alone shows neither. Advanced mode only: this is
+            // diagnostic detail rather than something the panel needs to show everyone.
+            if (!is_recording)
+            {
+                write_rate_start_time = 0.0;
+                write_rate_now = 0;
+                write_rate_avg_shown = 0;
+                write_rate_avg_time = 0;
+            }
+            else if (satdump::settings::advanced_mode)
+            {
+                double now_t = ImGui::GetTime();
+                if (write_rate_start_time == 0.0)
+                {
+                    write_rate_start_time = now_t;
+                    write_rate_start_bytes = file_written;
+                    write_rate_last_time = now_t;
+                    write_rate_last_bytes = file_written;
+                    write_rate_now = 0;
+                    write_rate_avg_shown = 0;
+                    write_rate_avg_time = now_t;
+                }
+
+                double dt = now_t - write_rate_last_time;
+                if (dt >= 0.1)
+                {
+                    float instant = (file_written - write_rate_last_bytes) / dt;
+                    // Light smoothing so the number is readable, but still reacts within ~1 frame.
+                    write_rate_now = write_rate_now * 0.6f + instant * 0.4f;
+                    write_rate_last_time = now_t;
+                    write_rate_last_bytes = file_written;
+                }
+
+                double total_dt = now_t - write_rate_start_time;
+
+                // Cumulative average on a 1 Hz refresh: per-frame it churns far faster than it can
+                // be read (a single block over a sub-second denominator swings it wildly).
+                if (now_t - write_rate_avg_time >= 1.0)
+                {
+                    write_rate_avg_shown = (file_written - write_rate_start_bytes) / total_dt;
+                    write_rate_avg_time = now_t;
+                }
+
+                // Hold the average back for the first couple of seconds, before that it is noise.
+                if (total_dt >= 2.0)
+                    ImGui::Text(_("Write : %.2f MB/s (avg %.2f MB/s)"), write_rate_now / 1e6, write_rate_avg_shown / 1e6);
+                else
+                    ImGui::Text(_("Write : %.2f MB/s"), write_rate_now / 1e6);
+
+                // What the selected format should sustain at the current samplerate, so the
+                // difference between "disk is slower than the radio" and "all is well" is obvious.
+                double expected_rate = 0;
+                switch (baseband_format)
+                {
+                case dsp::CF_32:
+                case dsp::CS_32:
+                    expected_rate = 8.0 * get_samplerate();
+                    break;
+                case dsp::CS_16:
+                case dsp::WAV_16:
+                    expected_rate = 4.0 * get_samplerate();
+                    break;
+                case dsp::CS_8:
+                case dsp::CU_8:
+                    expected_rate = 2.0 * get_samplerate();
+                    break;
+                default:
+                    break;
+                }
+                if (expected_rate > 0)
+                    ImGui::Text(_("Expected: %.2f MB/s"), expected_rate / 1e6);
+            }
 
             ImGui::Text(_("Free Space: %.2f GB"), estimated_available / pow(1024, 3));
 
@@ -858,11 +1058,12 @@ namespace satdump
 
         if (vfo_list.size() > 0)
         {
+            const std::string focus_tab = takeFocusTab();
             if (ImGui::BeginTabBar("VFO TabBar", ImGuiTabBarFlags_None))
             {
                 if (is_processing)
                 {
-                    if (ImGui::BeginTabItem(_("Live Processing")))
+                    if (ImGui::BeginTabItem(_("Live Processing"), nullptr, focus_tab == "##live" ? ImGuiTabItemFlags_SetSelected : 0))
                     {
                         float y_pos = ImGui::GetCursorPosY(); //+ 35 * ui_scale;
                         float live_width = recorder_size_x + 16 * ui_scale;
@@ -895,7 +1096,7 @@ namespace satdump
                 vfos_mtx.lock();
                 for (auto &vfo : vfo_list)
                 {
-                    if (ImGui::BeginTabItem(vfo.name.c_str()))
+                    if (ImGui::BeginTabItem(vfo.name.c_str(), nullptr, vfo.id == focus_tab ? ImGuiTabItemFlags_SetSelected : 0))
                     {
                         if (vfo.selected_pipeline.id != "")
                         {

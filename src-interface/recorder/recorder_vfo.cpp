@@ -8,7 +8,24 @@
 
 namespace satdump
 {
-    void RecorderApplication::add_vfo_live(std::string id, std::string name, double freq, pipeline::Pipeline vpipeline, nlohmann::json vpipeline_params)
+    void RecorderApplication::requestFocusTab(std::string id)
+    {
+        std::lock_guard<std::mutex> lck(focus_tab_mtx);
+        // Several downlinks can start in the same scheduler callback; keep the first request so
+        // the tab bar does not flip through all of them in one frame.
+        if (focus_tab.empty())
+            focus_tab = id;
+    }
+
+    std::string RecorderApplication::takeFocusTab()
+    {
+        std::lock_guard<std::mutex> lck(focus_tab_mtx);
+        std::string id = focus_tab;
+        focus_tab.clear();
+        return id;
+    }
+
+    void RecorderApplication::add_vfo_live(std::string id, std::string name, double freq, pipeline::Pipeline vpipeline, nlohmann::json vpipeline_params, bool focus)
     {
         vfos_mtx.lock();
 
@@ -41,6 +58,9 @@ namespace satdump
             fft_plot->vfo_freqs.push_back({name, freq});
 
             vfo_list.push_back(wipInfo);
+
+            if (focus)
+                requestFocusTab(id);
         }
         catch (std::exception &e)
         {

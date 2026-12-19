@@ -25,6 +25,13 @@ namespace dsp
 
         std::ofstream output_file;
 
+        // ofstream swallows write errors unless asked, so a failing disk (full, or an SSD throwing
+        // EIO) used to produce a silently truncated recording that still looked healthy: every later
+        // write is a no-op, the size counter below kept climbing from samples READ, and nothing was
+        // ever logged. Report it once, and freeze the counter at the bytes that really landed.
+        bool d_write_error_logged = false;
+        uint64_t d_frozen_size = 0;
+
         uint64_t current_size_out = 0;
         uint64_t current_size_out_raw = 0;
 

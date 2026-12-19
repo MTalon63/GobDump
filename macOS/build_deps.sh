@@ -79,7 +79,15 @@ cd ../../..
 rm -rf airspyhf
 
 echo "Building RTL-SDR..."
-git clone https://github.com/osmocom/rtl-sdr --depth 1 -b v2.0.2
+# Version comes from deps-versions.env, so Android, Linux, macOS and Windows ship the same
+# pin. 2.0.3 is the first release that knows the RTL-SDR Blog V4L (the R828S tuner reports
+# itself as an R820T-family part and is identified by its EEPROM strings).
+RTL_SDR_TAG="$(sed -n 's/^RTL_SDR_TAG=//p' "$output_dir/../deps-versions.env" | tr -d '\r')"
+if [ -z "$RTL_SDR_TAG" ]; then
+    echo "error: RTL_SDR_TAG is missing from deps-versions.env" >&2
+    exit 1
+fi
+git clone https://github.com/osmocom/rtl-sdr --depth 1 -b "$RTL_SDR_TAG"
 cd rtl-sdr
 mkdir build && cd build
 cmake $build_args -DLIBUSB_INCLUDE_DIRS=$libusb_include -DLIBUSB_LIBRARIES=$libusb_lib ..
@@ -169,8 +177,14 @@ make install
 cd ../../..
 rm -rf bladeRF
 
-echo "Building UHD..."
-git clone https://github.com/EttusResearch/uhd --depth 1 -b v4.10.0.0
+echo "Building UHD (uhd-oc, the B210 overclocking fork)..."
+git clone https://github.com/MothMaux/uhd-oc --depth 1 uhd
+# Pinned: the fork is one author's branch and the hotplug patch below is line-sensitive.
+UHD_OC_COMMIT=83d6440eaefbc5546057e0af57b30cc9be778ae6
+if [ "$(git -C uhd rev-parse HEAD)" != "$UHD_OC_COMMIT" ]; then
+    git -C uhd fetch --depth 1 origin "$UHD_OC_COMMIT" && git -C uhd checkout -q "$UHD_OC_COMMIT" \
+        || echo "WARNING: could not check out uhd-oc $UHD_OC_COMMIT, building the branch head instead"
+fi
 PATCH_DIR="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )/../patches" &> /dev/null && pwd )"
 git -C uhd apply --ignore-whitespace -p1 "$PATCH_DIR/uhd-4.10-b200-hotplug.patch"
 cd uhd/host

@@ -18,6 +18,10 @@
 
 #include "common/widgets/pipeline_selector.h"
 #include "init.h"
+
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include "pipeline/live_pipeline.h"
 
 #include "tracking/tracking_widget.h"
@@ -74,8 +78,10 @@ namespace satdump
         float fft_min = -1;
         float fft_avgn = -1;
     };
-    // Set from the Android USB-permission callback (JNI) to ask the recorder to re-scan SDR sources.
-    extern std::atomic<bool> refresh_sdr_sources_requested;
+    // Raised by Android's USB-permission callback to ask the recorder to re-scan SDR sources.
+    // Functions rather than an exported variable: MSVC refuses to define imported data (C2491).
+    void request_sdr_refresh();
+    bool take_sdr_refresh_request();
     class RecorderApplication : public handlers::Handler
     {
     public:
@@ -152,10 +158,50 @@ namespace satdump
         int sdr_select_id = -1;
         std::string sdr_select_string;
 
+        // Enumerating and opening an SDR talks to the hardware, and on Android libusb
+        // pops a USB permission dialog and blocks until it is answered. Both therefore
+        // run on a worker thread and the UI only ever picks up the finished result;
+        // doing either inline stalls the frame loop long enough to be killed by ANR.
+        std::thread sdr_worker;
+        std::mutex sdr_worker_mtx;
+        std::atomic<int> sdr_worker_state{0}; // 0 idle, 1 running probe, 2 probe done, 3 running open, 4 open done
+        std::vector<dsp::SourceDescriptor> sdr_worker_sources;
+        std::shared_ptr<dsp::DSPSampleSource> sdr_worker_source;
+        std::string sdr_worker_error;
+        std::string sdr_worker_name;
+        std::string sdr_wanted_name;
+        std::string sdr_opened_name;
+        bool sdr_auto_open_pending = false;
+
+        // A probe asked for while one is already running (the usual case: a USB permission
+        // grant arrives mid-enumeration) is remembered rather than dropped, so the list is
+        // re-read once the running probe returns and the device that just appeared is seen.
+        bool sdr_probe_pending = false;
+
+        void start_sdr_probe();
+        void start_sdr_open(int id);
+        void poll_sdr_worker();
+
         bool processing_modules_floating_windows = false;
         int remaining_disk_space_time = 0;
         uint64_t disk_available = 0;
         bool been_warned = false;
+
+        // Recording-panel write-rate display: instant rate (smoothed across UI frames) plus the
+        // average since the recording started. Averaged vs instant is the point: a disk that is
+        // slowly failing shows a healthy average with a stalled instant rate, and a backlog shows
+        // the reverse, neither of which is visible from the file size alone.
+        uint64_t write_rate_last_bytes = 0;
+        double write_rate_last_time = 0;
+        double write_rate_start_time = 0;
+        uint64_t write_rate_start_bytes = 0;
+        float write_rate_now = 0;
+        // Cumulative average is computed from total/elapsed, which is extremely noisy while elapsed
+        // is small (one block on a sub-second denominator swings it wildly). Recompute at 1 Hz and
+        // display it only after a couple of seconds, otherwise the digits churn faster than they
+        // can be read.
+        float write_rate_avg_shown = 0;
+        double write_rate_avg_time = 0;
 
         bool automated_live_output_dir = false;
         PipelineUISelector pipeline_selector;
@@ -203,9 +249,17 @@ namespace satdump
         std::mutex vfos_mtx;
         std::vector<VFOInfo> vfo_list;
 
+        // Pending "show this processing tab" request, filled by Autotrack when it starts a
+        // pipeline and consumed by the next draw. "##live" selects the main Live Processing tab.
+        std::mutex focus_tab_mtx;
+        std::string focus_tab;
+
         std::vector<uint64_t> event_handler_ids;
 
-        void add_vfo_live(std::string id, std::string name, double freq, pipeline::Pipeline vpipeline, nlohmann::json vpipeline_params);
+        void requestFocusTab(std::string id);
+        std::string takeFocusTab();
+
+        void add_vfo_live(std::string id, std::string name, double freq, pipeline::Pipeline vpipeline, nlohmann::json vpipeline_params, bool focus = false);
         void add_vfo_reco(std::string id, std::string name, double freq, dsp::BasebandType type, int decimation = -1);
         void del_vfo(std::string id);
 

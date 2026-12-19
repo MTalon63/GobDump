@@ -101,12 +101,26 @@ namespace satdump
                 logger->info("Setting up resampler...");
             }
 
-            fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+            // Go through apply_fft_settings() rather than a raw set_fft_settings(): the pan block
+            // clamps a padded size it cannot afford, and Start was the one path that asked for a size
+            // and then ignored what came back - the combo kept showing 65536 at 1 Msps while the
+            // block ran 32768. apply_fft_settings() writes the effective size back into fft_size, the
+            // combo index and both plots, so the UI and the data agree.
+            apply_fft_settings();
             waterfall_plot->set_rate(fft_rate, waterfall_rate);
             fft_plot->bandwidth = get_samplerate();
 
             splitter->input_stream = current_decimation > 1 ? decim_ptr->output_stream : source_ptr->output_stream;
+
+            // The FFT and file sink workers leave their loops on end-of-stream, which happens
+            // when the SDR is stopped or the cable is pulled. Restart them with the splitter:
+            // otherwise the splitter's outputs have no reader, and it blocks in swap() as soon
+            // as its buffer queue fills (frozen FFT, then a hang on the next Stop).
+            fft->stop();
+            file_sink->stop();
             splitter->start();
+            fft->start();
+            file_sink->start();
             is_started = true;
         }
         catch (std::runtime_error &e)
@@ -343,7 +357,7 @@ namespace satdump
                             if (this_tle.has_value())
                                 name = this_tle->name;
                             name += " - " + format_notated(dl.frequency, "Hz");
-                            add_vfo_live(id, name, dl.frequency, dl.pipeline_selector->selected_pipeline, dl.pipeline_selector->getParameters());
+                            add_vfo_live(id, name, dl.frequency, dl.pipeline_selector->selected_pipeline, dl.pipeline_selector->getParameters(), autotrack_cfg.select_started_pipeline);
                         }
 
                         if (dl.record)
@@ -387,6 +401,9 @@ namespace satdump
                         pipeline_selector.setParameters(obj.downlinks[0].pipeline_selector->getParameters());
                         pipeline_selector.selected_pipeline.steps = obj.downlinks[0].pipeline_selector->selected_pipeline.steps;
                         start_processing();
+
+                        if (autotrack_cfg.select_started_pipeline)
+                            requestFocusTab("##live");
                     }
 
                     if (obj.downlinks[0].record)

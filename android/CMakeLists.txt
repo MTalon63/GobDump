@@ -96,6 +96,17 @@ file(GLOB_RECURSE libusb_cpps deps/libusb/*.c)
 add_library(usb STATIC ${libusb_cpps})
 target_include_directories(usb PRIVATE deps/libusb/)
 
+# UHD + Boost (USRP support). Only built for arm64-v8a, and only if android/deps/build.sh
+# has produced them; other ABIs simply do not get the USRP plugin.
+if(ANDROID_ABI STREQUAL "arm64-v8a" AND EXISTS ${PROJECT_SOURCE_DIR}/deps/output/${ANDROID_ABI}/lib/libuhd.a)
+    add_library(uhd STATIC IMPORTED)
+    set_target_properties(uhd PROPERTIES IMPORTED_LOCATION ${PROJECT_SOURCE_DIR}/deps/output/${ANDROID_ABI}/lib/libuhd.a)
+    foreach(BOOST_LIB boost_thread boost_chrono boost_date_time boost_filesystem boost_program_options boost_serialization boost_system boost_atomic)
+        add_library(${BOOST_LIB} STATIC IMPORTED)
+        set_target_properties(${BOOST_LIB} PROPERTIES IMPORTED_LOCATION ${PROJECT_SOURCE_DIR}/deps/output/${ANDROID_ABI}/lib/lib${BOOST_LIB}.a)
+    endforeach()
+endif()
+
 # LibAirspy
 add_library(airspy STATIC deps/libairspy/airspy.c deps/libairspy/iqconverter_float.c deps/libairspy/iqconverter_int16.c)
 target_include_directories(airspy PRIVATE deps/libairspy/ deps/libusb)

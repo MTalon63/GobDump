@@ -39,3 +39,6 @@ imgui.ini
 plugins/external
 cadus/*
 *.cadu
+
+# android/deps/build.sh installs the cross-built dependencies here
+android/deps/output

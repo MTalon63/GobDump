@@ -17,7 +17,7 @@ namespace satdump
          * @param p the product, loaded with loadProduct
          * @param directory output directory
          */
-        void process_product_with_handler(std::shared_ptr<Product> p, std::string directory);
+        void process_product_with_handler(std::shared_ptr<Product> p, std::string directory, std::string product_id = "");
 
         /**
          * @brief Same as the process_product_with_handler, but
@@ -26,9 +26,9 @@ namespace satdump
          * @param p the product pointer
          * @param directory output directory
          */
-        inline void process_product_with_handler(Product *p, std::string directory)
+        inline void process_product_with_handler(Product *p, std::string directory, std::string product_id = "")
         {
-            satdump::products::process_product_with_handler(std::shared_ptr<satdump::products::Product>(p, [](auto *) {}), directory);
+            satdump::products::process_product_with_handler(std::shared_ptr<satdump::products::Product>(p, [](auto *) {}), directory, product_id);
         }
     } // namespace products
 } // namespace satdump

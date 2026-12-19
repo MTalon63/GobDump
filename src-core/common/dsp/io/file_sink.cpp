@@ -75,6 +75,11 @@ namespace dsp
         current_size_out = 0;
         current_size_out_raw = 0;
 
+        // This block lives for the whole app lifetime, so the error state must be cleared per
+        // recording - otherwise one failed recording freezes every later one.
+        d_write_error_logged = false;
+        d_frozen_size = 0;
+
         output_file = std::ofstream(finalt, std::ios::binary);
 
         if (d_sample_format == WAV_16)
@@ -117,6 +122,8 @@ namespace dsp
 
     void FileSinkBlock::work()
     {
+        bool need_log = false;
+
         int nsamples = input_stream->read();
         if (nsamples <= 0 || !should_work)
         {
@@ -127,6 +134,18 @@ namespace dsp
         rec_mutex.lock();
         if (should_work)
         {
+            // Once a write has failed, every later write is a silent no-op: skip them (and the
+            // flush, which can block for seconds on a hung/slow device) but keep reading, so the
+            // rest of the pipeline does not stall and stop_recording() is not stuck behind a flush.
+            if (d_write_error_logged)
+            {
+                input_stream->flush();
+                rec_mutex.unlock();
+                return;
+            }
+
+            uint64_t size_before = current_size_out;
+
             if (d_sample_format == CF_32)
             {
                 output_file.write((char *)input_stream->readBuf, nsamples * sizeof(complex_t));
@@ -169,8 +188,24 @@ namespace dsp
             input_stream->flush();
 
             output_file.flush();
+
+            if (!output_file.good())
+            {
+                // tellp() is useless once failbit is set, so freeze the counter at the last size
+                // that was actually accepted: this block's bytes never reached the disk.
+                d_frozen_size = size_before;
+                current_size_out = size_before;
+                d_write_error_logged = true;
+                need_log = true;
+            }
         }
 
         rec_mutex.unlock();
+
+        // Logged outside rec_mutex: the stop path takes this mutex while finalising the file, and
+        // logging from inside it risked stalling the stop on a slow or hung device.
+        if (need_log)
+            logger->error("Error writing to file sink! Recording may be truncated (disk full?). " +
+                          std::to_string(d_frozen_size / 1000000.0).substr(0, 5) + " MB written so far.");
     }
 }

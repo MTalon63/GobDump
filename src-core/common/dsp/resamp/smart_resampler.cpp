@@ -16,6 +16,16 @@ namespace dsp
     static void approximate_sample_rate_ratio(double num, double den, unsigned &out_p, unsigned &out_q, unsigned max_term = 1024)
     {
         double x = num / den;
+
+        // The continued fraction below needs x >= 1: it demands a term of at least 1 on the first
+        // iteration and gives up otherwise, dropping into the rounding fallback. Every decimating
+        // ratio is < 1 (e.g. 2/3 for a decimation of 3), so without this inversion the fallback
+        // returned round(1)/round(1.5) = 1/2 and the recorder resampled to 1/4 while the pipeline
+        // was told 1/3 - correct sample count, wrong rate, undecodable. Invert, then swap back.
+        bool inverted = x < 1.0;
+        if (inverted)
+            x = 1.0 / x;
+
         long long h2 = 0, h1 = 1, k2 = 1, k1 = 0; // h[-2], h[-1], k[-2], k[-1]
         double b = x;
 
@@ -45,13 +55,13 @@ namespace dsp
 
         if (h1 <= 0 || k1 <= 0) // ratio below 1 or degenerate - keep the caller's values
         {
-            out_p = (unsigned)std::round(num);
-            out_q = (unsigned)std::round(den);
+            out_p = inverted ? (unsigned)std::round(den) : (unsigned)std::round(num);
+            out_q = inverted ? (unsigned)std::round(num) : (unsigned)std::round(den);
             return;
         }
 
-        out_p = (unsigned)h1;
-        out_q = (unsigned)k1;
+        out_p = inverted ? (unsigned)k1 : (unsigned)h1;
+        out_q = inverted ? (unsigned)h1 : (unsigned)k1;
     }
 
     template <typename T>

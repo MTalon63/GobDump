@@ -2,7 +2,30 @@
 #include "init.h"
 #include "core/config.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <thread>
+
+// Advanced mode gates the diagnostic UI (and the overclock switch) across the app. Read it from the
+// same config node the settings panel writes, so the plugin does not need to link against the
+// interface library.
+static bool usrp_advanced_mode()
+{
+    auto &cfg = satdump::satdump_cfg.main_cfg;
+    if (cfg.contains("user_interface") && cfg["user_interface"].contains("advanced_mode") &&
+        cfg["user_interface"]["advanced_mode"].contains("value") &&
+        cfg["user_interface"]["advanced_mode"]["value"].is_boolean())
+        return cfg["user_interface"]["advanced_mode"]["value"].get<bool>();
+    return false;
+}
+
+// The overclock switch lives in Settings -> USRP SDR (advanced mode only). It is read here rather
+// than cached, so a change is picked up on the next Start without restarting the app, and turning
+// advanced mode off stops honouring a flag that was set while it was on.
+static bool usrp_overclock_allowed()
+{
+    return satdump::db->get_user("usrp_sdr_support/allow_overclock", "0") == "1" && usrp_advanced_mode();
+}
 
 void USRPSource::set_gains()
 {
@@ -25,10 +48,13 @@ void USRPSource::set_gains()
 
 void USRPSource::open_sdr()
 {
+    auto find_devices = []()
+    { return uhd::device::find(uhd::device_addr_t()); };
+
     uhd::device_addrs_t devlist;
     try
     {
-        devlist = uhd::device::find(uhd::device_addr_t());
+        devlist = find_devices();
     }
     catch (const std::exception &e)
     {
@@ -43,6 +69,26 @@ void USRPSource::open_sdr()
     catch (const std::exception &)
     {
         throw satdump_exception("Invalid USRP device index!");
+    }
+
+    // A B2xx that has just been plugged back in still has to download its FX3 firmware. The
+    // first enumeration can trigger that download and still come back empty (or without the
+    // board), and the board then re-enumerates a few seconds later. Wait for it here instead
+    // of failing Start: otherwise the first Start after a cable pull does nothing and the
+    // source has to be re-selected before the FPGA image is loaded.
+    for (int attempt = 0; attempt < 20 && (devlist.empty() || device_id >= (int)devlist.size()); attempt++)
+    {
+        if (device_id < 0)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        try
+        {
+            devlist = find_devices();
+        }
+        catch (const std::exception &e)
+        {
+            throw satdump_exception("Could not enumerate USRP devices: " + std::string(e.what()));
+        }
     }
 
     if (device_id < 0 || device_id >= (int)devlist.size())
@@ -61,6 +107,16 @@ void USRPSource::open_sdr()
     }
 
     usrp_device = uhd::usrp::multi_usrp::make(addr);
+
+    // The 61.44 MHz ceiling is an AD9361 property, so it belongs to the B2xx boards (B200, B210,
+    // B200mini, B205mini) and nobody else: B3xx, X- and N-series run their master clock above it
+    // as shipped (X310 at 184.32 or 200 MHz, for instance). Match the family rather than the
+    // vendor letter, or B3xx would inherit a cap it does not have.
+    {
+        const std::string mboard = usrp_device->get_mboard_name();
+        is_b2xx = mboard.size() >= 2 && mboard[0] == 'B' && mboard[1] == '2';
+        logger->debug("USRP motherboard \"%s\" (B2xx: %s)", mboard.c_str(), is_b2xx ? "yes" : "no");
+    }
 
     // uhd::meta_range_t master_clock_range = usrp_device->get_master_clock_rate_range();
     // usrp_device->set_master_clock_rate(master_clock_range.stop());
@@ -94,21 +150,32 @@ void USRPSource::open_channel()
         // Get samplerates
         uhd::meta_range_t dev_samplerates = usrp_device->get_master_clock_rate_range();
         available_samplerates.clear();
+
+        // Stock B2xx tops out at a 61.44 MHz master clock; the overclocked fork reports a range
+        // that extends past it, which is where the 62..122 Msps entries come from. Those are only
+        // offered when the user explicitly allows overclocking (advanced mode, off by default).
+        // Any other board has no such limit - take its range as-is.
+        const bool oc_allowed = !is_b2xx || usrp_overclock_allowed();
+
         for (auto &sr : dev_samplerates)
         {
-            if (sr.step() == 0 && sr.start() == sr.stop())
+            const double hi = oc_allowed ? sr.stop() : std::min(sr.stop(), 61.44e6);
+            if (hi < std::max(sr.start(), 1.0))
+                continue;
+
+            if (sr.step() == 0 && sr.start() == hi)
             {
                 available_samplerates.push_back(sr.start());
             }
             else if (sr.step() == 0)
             {
-                for (double s = std::max(sr.start(), 1e6); s < sr.stop(); s += 1e6)
+                for (double s = std::max(sr.start(), 1e6); s < hi; s += 1e6)
                     available_samplerates.push_back(s);
-                available_samplerates.push_back(sr.stop());
+                available_samplerates.push_back(hi);
             }
             else
             {
-                for (double s = sr.start(); s <= sr.stop(); s += sr.step())
+                for (double s = sr.start(); s <= hi; s += sr.step())
                     available_samplerates.push_back(s);
             }
         }
@@ -374,6 +441,17 @@ void USRPSource::start()
 
     uint64_t current_samplerate = samplerate_widget.get_value();
 
+    // A rate above the stock master clock needs the overclock switch, which is advanced-mode only,
+    // and only the B2xx boards have that stock limit to begin with. Clamp a value left over from a
+    // session where it was on instead of streaming out of spec on a stock UHD.
+    if (use_device_rates && is_b2xx && current_samplerate > 61440000 && !usrp_overclock_allowed())
+    {
+        logger->warn("USRP overclocking is disabled - clamping %llu to 61440000 SPS",
+                     (unsigned long long)current_samplerate);
+        current_samplerate = 61440000;
+        samplerate_widget.set_value(current_samplerate);
+    }
+
     logger->debug("Set USRP samplerate to " + std::to_string(current_samplerate));
     if (use_device_rates)
         usrp_device->set_master_clock_rate(current_samplerate);
@@ -443,8 +521,14 @@ void USRPSource::stop()
         }
     }
 
-    usrp_streamer.reset();
-    usrp_device.reset();
+    // Never tear UHD down after a lost device: its USB teardown waits for the transfers that
+    // the yanked cable left in flight, gives up after 2 s and aborts the process. The handles
+    // are left to the process teardown instead - one leaked device per unplug.
+    if (!device_lost)
+    {
+        usrp_streamer.reset();
+        usrp_device.reset();
+    }
 
     if (device_lost)
         logger->error("USRP device disconnected. Reconnect it and press Start again.");
@@ -497,6 +581,7 @@ void USRPSource::drawControlUI()
     RImGui::Combo("Antenna", &antenna, antenna_option_str.c_str());
 
     samplerate_widget.render();
+
 
     if (RImGui::Combo("Bit depth", &selected_bit_depth,
                       "8-bits\0"
@@ -556,12 +641,7 @@ void USRPSource::drawControlUI()
     // RFIC die temperature and RSSI: advanced mode only, for both polling and display. Values come
     // from the RX channel in use and are only copied under a lock here, so the UI never waits on
     // the device.
-    bool advanced = false;
-    if (satdump::satdump_cfg.main_cfg.contains("user_interface") &&
-        satdump::satdump_cfg.main_cfg["user_interface"].contains("advanced_mode") &&
-        satdump::satdump_cfg.main_cfg["user_interface"]["advanced_mode"].contains("value") &&
-        satdump::satdump_cfg.main_cfg["user_interface"]["advanced_mode"]["value"].is_boolean())
-        advanced = satdump::satdump_cfg.main_cfg["user_interface"]["advanced_mode"]["value"].get<bool>();
+    bool advanced = usrp_advanced_mode();
 
     if (status_state)
     {

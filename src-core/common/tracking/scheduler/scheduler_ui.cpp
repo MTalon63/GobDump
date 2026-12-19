@@ -116,6 +116,8 @@ namespace satdump
         ImGui::SetItemTooltip("%s", "Displays times as local time throughout the scheduler UI only.\nAll other times are in UTC.");
         ImGui::SetNextItemWidth(elev_width);
         ImGui::InputFloat("Minimum Elevation", &autotrack_cfg.autotrack_min_elevation);
+        ImGui::Checkbox("Select Started Pipeline", &autotrack_cfg.select_started_pipeline);
+        ImGui::SetItemTooltip("%s", "Switch to a pipeline's display when Autotrack starts it.\nUseful for unattended operation and livestreams.");
         if (ImGui::Button("RDAS Slot Lengths..."))
             ImGui::OpenPopup("RDAS Slot Lengths");
         if (ImGui::BeginPopupModal("RDAS Slot Lengths", nullptr, ImGuiWindowFlags_AlwaysAutoResize))

@@ -15,7 +15,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <limits>
@@ -510,6 +509,82 @@ namespace elektro_arktika
                 return true;
             }
 
+            /// Calibration lines at the very start of every MSU-GS scan are copies of a fixed
+            /// level ramp. They may be preceded by a few blank lines, and individual lines can
+            /// carry a stray pixel, so skip blank rows and compare rows with a small tolerance.
+            /// A uniform frame is not calibration and is never trimmed.
+            int countCalibrationStripes(const image::Image &img)
+            {
+                const int height = (int)img.height();
+                const int width = (int)img.width();
+                if (height < 32 || width < 2 || img.raw_data() == nullptr)
+                    return 0;
+
+                // Channel 0 lives at the start of the planar buffer, so one row of it can be
+                // compared without copying the image.
+                const bool wide = img.depth() > 8;
+                const size_t row_bytes = (size_t)width * (wide ? 2 : 1);
+                const unsigned char *first_row = (const unsigned char *)img.raw_data();
+                auto row_pixel = [wide](const unsigned char *row, int x) -> int
+                {
+                    return wide ? ((const uint16_t *)row)[x] : row[x];
+                };
+
+                // The ramp is not necessarily the first row: the scan can start with a short
+                // blank block. Find the first row that actually carries the ramp. Require a
+                // substantial part of the row to vary so a stray hot pixel is not mistaken for it.
+                int first_stripe = -1;
+                for (int y = 0; y < height && first_stripe < 0; y++)
+                {
+                    const unsigned char *row = first_row + (size_t)y * row_bytes;
+                    int min_value = row_pixel(row, 0), max_value = min_value;
+                    for (int x = 1; x < width; x++)
+                    {
+                        const int v = row_pixel(row, x);
+                        min_value = std::min(min_value, v);
+                        max_value = std::max(max_value, v);
+                    }
+                    if (max_value - min_value < 8)
+                        continue;
+
+                    int non_uniform = 0;
+                    for (int x = 0; x < width; x++)
+                        if (row_pixel(row, x) > min_value + 8)
+                            non_uniform++;
+                    if (non_uniform >= width / 16)
+                        first_stripe = y;
+                }
+
+                if (first_stripe < 0)
+                    return 0;
+
+                const unsigned char *stripe = first_row + (size_t)first_stripe * row_bytes;
+                auto row_matches = [&](const unsigned char *row)
+                {
+                    const int max_different = std::max(2, width / 256);
+                    int different = 0;
+                    for (int x = 0; x < width; x++)
+                    {
+                        int diff = row_pixel(row, x) - row_pixel(stripe, x);
+                        if (diff < 0)
+                            diff = -diff;
+                        if (diff > 8 && ++different > max_different)
+                            return false;
+                    }
+                    return true;
+                };
+
+                int rows = 1;
+                for (; first_stripe + rows < height && rows < 2048; rows++)
+                    if (!row_matches(first_row + (size_t)(first_stripe + rows) * row_bytes))
+                        break;
+
+                // A couple of equal rows are a coincidence, not a calibration block, and an
+                // image that is one ramp all the way down has nothing left to save. Include the
+                // blank lines before the ramp in the trimmed height.
+                return (rows >= 32 && first_stripe + rows < height) ? first_stripe + rows : 0;
+            }
+
             /// Align one scan's three raw channels into crop_height-row aligned channels.
             bool alignScan(const image::Image &ch1, const image::Image &ch2, const image::Image &ch3,
                            const RDASLayerCalibration &cal, std::vector<image::Image> &out)
@@ -748,6 +823,38 @@ namespace elektro_arktika
                 vis2_ok = alignScan(*images.vis2_ch1, *images.vis2_ch2, *images.vis2_ch3, calibration.vis2, vis2_aligned);
             }
 
+            // The scan starts with a block of calibration lines. They sit at the top of the final
+            // image, but they must stay in place while the layers are aligned and merged: the
+            // calibration affines and merge ROIs are expressed in full-frame coordinates, so
+            // cropping earlier moves the pixels the alignment depends on. Trim the finished
+            // product instead.
+            int stripe_rows = 0;
+            if (options.trim_calibration_stripes)
+            {
+                const int vis1_stripes = images.vis1_ch1 ? countCalibrationStripes(*images.vis1_ch1) : 0;
+                const int vis2_stripes = images.vis2_ch1 ? countCalibrationStripes(*images.vis2_ch1) : 0;
+                if (vis1_stripes > 0 && vis2_stripes > 0)
+                    stripe_rows = std::max(vis1_stripes, vis2_stripes);
+                else if (vis1_stripes != vis2_stripes)
+                    logger->warn("RDAS aligner: calibration stripes found in only one scan (" +
+                                 std::to_string(vis1_stripes) + " / " + std::to_string(vis2_stripes) +
+                                 "), not trimming");
+
+                if (stripe_rows > 0)
+                    logger->info("RDAS aligner: detected " + std::to_string(stripe_rows) +
+                                 " calibration lines at the top of the scan");
+                else
+                    logger->info("RDAS aligner: no calibration stripes to trim");
+            }
+
+            auto trim_calibration_stripes = [&](std::vector<image::Image> &imgs)
+            {
+                if (stripe_rows <= 0)
+                    return;
+                for (auto &img : imgs)
+                    img.crop(0, stripe_rows, img.width(), img.height());
+            };
+
             bool can_merge = vis1_ok && vis2_ok;
             for (int c = 0; c < 3 && can_merge; c++)
                 can_merge = validRoi(calibration.vis1, vis1_aligned[c]) && validRoi(calibration.vis2, vis2_aligned[c]);
@@ -768,6 +875,13 @@ namespace elektro_arktika
                     vis2_aligned[c].clear();
                 }
 
+                if (stripe_rows > 0)
+                {
+                    logger->log(slog::LOG_INFO, "RDAS aligner: trimming " + std::to_string(stripe_rows) +
+                                                    " calibration lines from the top of the merged product");
+                    trim_calibration_stripes(merged);
+                }
+
                 apply_flip(merged);
                 const double ts = options.vis1_timestamp > 0 ? options.vis1_timestamp : options.vis2_timestamp;
                 result.products.push_back(saveAlignedProduct(options.output_directory, "MSUGS_VIS_Aligned",
@@ -779,6 +893,10 @@ namespace elektro_arktika
             {
                 if (vis1_ok)
                 {
+                    if (stripe_rows > 0)
+                        logger->info("RDAS aligner: trimming " + std::to_string(stripe_rows) +
+                                     " calibration lines from the top of the VIS1 product");
+                    trim_calibration_stripes(vis1_aligned);
                     apply_flip(vis1_aligned);
                     result.products.push_back(saveAlignedProduct(options.output_directory, "MSUGS_VIS-1_Aligned",
                                                                  options.product_source, options.vis1_timestamp,
@@ -787,6 +905,10 @@ namespace elektro_arktika
 
                 if (vis2_ok)
                 {
+                    if (stripe_rows > 0)
+                        logger->info("RDAS aligner: trimming " + std::to_string(stripe_rows) +
+                                     " calibration lines from the top of the VIS2 product");
+                    trim_calibration_stripes(vis2_aligned);
                     apply_flip(vis2_aligned);
                     result.products.push_back(saveAlignedProduct(options.output_directory, "MSUGS_VIS-2_Aligned",
                                                                  options.product_source, options.vis2_timestamp,

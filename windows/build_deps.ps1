@@ -219,8 +219,15 @@ if(!$is_arm) {
 }
 
 # RTL-SDR
-git clone https://github.com/rtlsdrblog/rtl-sdr-blog --depth 1 -b master
+# Pinned in deps-versions.env: this fork is tracked by commit rather than by release tag, and
+# an unpinned master would let a release build pick up whatever landed that week. The fork is
+# preferred here because it is what rtl-sdr.com ships for the Blog V4/V4L on Windows.
+$rtlSdrCommit = ((Get-Content "$PSScriptRoot/../deps-versions.env" |
+    Where-Object { $_ -match '^RTL_SDR_COMMIT=' }) -replace '^RTL_SDR_COMMIT=', '').Trim()
+if (-not $rtlSdrCommit) { throw "RTL_SDR_COMMIT is missing from deps-versions.env" }
+git clone https://github.com/rtlsdrblog/rtl-sdr-blog
 cd rtl-sdr-blog
+git -c advice.detachedHead=false checkout $rtlSdrCommit
 mkdir build
 cd build
 cmake $cmake_params .. -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_POLICY_VERSION_MINIMUM="3.5" -DLIBUSB_INCLUDE_DIRS="$output_folder_fwd/include/libusb-1.0" -DLIBUSB_LIBRARIES="$output_folder_fwd/lib/usb-1.0.lib" -DTHREADS_PTHREADS_LIBRARY="$output_folder_fwd/lib/pthreadVC3.lib" -DTHREADS_PTHREADS_INCLUDE_DIR="$output_folder_fwd/include/"
@@ -363,13 +370,19 @@ if(!$is_arm) {
     ninja install
     cd ../..
 
-    # LIBUHD
-    git clone -c core.autocrlf=false https://github.com/ettusresearch/uhd --depth 1 -b v4.10.0.0
+    # LIBUHD (uhd-oc: the B210 overclocking fork. Same base as Android, so the "Allow
+    # overclocking" switch behaves identically on every platform.)
+    git clone -c core.autocrlf=false https://github.com/MothMaux/uhd-oc --depth 1 uhd
     cd uhd
+    $uhdOcCommit = "83d6440eaefbc5546057e0af57b30cc9be778ae6"
+    if ((git rev-parse HEAD).Trim() -ne $uhdOcCommit) {
+        Invoke-CheckedNative "git" @("fetch", "--depth", "1", "origin", $uhdOcCommit)
+        git checkout -q $uhdOcCommit
+    }
     Invoke-CheckedNative "git" @("apply", "--ignore-whitespace", "-p1", "$($PSScriptRoot)/../patches/uhd-4.10-b200-hotplug.patch")
     mkdir build
     cd build
-    cmake $cmake_params ../host -DCMAKE_CXX_FLAGS="/EHsc /FIwinsock2.h" -DCMAKE_POLICY_VERSION_MINIMUM="3.5" -DBUILD_SHARED_LIBS=ON -DENABLE_MAN_PAGES=OFF -DENABLE_MANUAL=OFF -DENABLE_PYTHON_API=OFF -DENABLE_EXAMPLES=OFF -DENABLE_UTILS=OFF -DENABLE_TESTS=OFF 
+    cmake $cmake_params ../host -DCMAKE_CXX_FLAGS="/EHsc /FIwinsock2.h" -DCMAKE_POLICY_VERSION_MINIMUM="3.5" -DCMAKE_POLICY_DEFAULT_CMP0167=NEW -DBOOST_ALL_DYN_LINK=ON -DBUILD_SHARED_LIBS=ON -DENABLE_MAN_PAGES=OFF -DENABLE_MANUAL=OFF -DENABLE_PYTHON_API=OFF -DENABLE_EXAMPLES=OFF -DENABLE_UTILS=OFF -DENABLE_TESTS=OFF 
     ninja install
     cd ../..
 }
