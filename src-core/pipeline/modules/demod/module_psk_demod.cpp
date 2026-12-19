@@ -92,6 +92,13 @@ namespace satdump
                     MAX_SPS = 2.4;
                 }
 
+                if (parameters.count("demod_engine") > 0)
+                    d_nadir_engine = parameters["demod_engine"].get<std::string>() == "nadir";
+                if (parameters.count("timing_bw") > 0)
+                    d_nadir_timing_bw = parameters["timing_bw"].get<float>();
+                if (d_nadir_engine && constellation_type != "bpsk" && constellation_type != "qpsk" && constellation_type != "oqpsk")
+                    throw satdump_exception("PSKDemod : demod_engine \"nadir\" supports bpsk, qpsk and oqpsk only!");
+
                 // Window Name in the UI
                 if (constellation_type == "bpsk")
                     name = "BPSK Demodulator";
@@ -138,6 +145,7 @@ namespace satdump
                     // PSKDemodModule
                     "constellation", "rrc_alpha", "rrc_taps", "pll_bw", "costas_bw", "post_costas_dc", "has_carrier",
                     "clock_alpha", "clock_gain_omega", "clock_mu", "clock_gain_mu", "clock_omega_relative_limit",
+                    "demod_engine", "timing_bw",
                     "carrier_pll_bw", "carrier_pll_max_offset", "costas_max_offset", "pll_max_offset", "snr_estimator",
                     "gamma", "apsk_ted", "sym_pll_bw"};
                 for (auto &kv : parameters.items())
@@ -147,7 +155,30 @@ namespace satdump
 
             void PSKDemodModule::init()
             {
+                if (d_nadir_engine)
+                {
+                    // The NadirStation demodulator does its own resampling to its working rate; feed it
+                    // the baseband at the original sample rate instead of letting the base module resample.
+                    d_parameters["min_sps"] = 0.5f;
+                    d_parameters["max_sps"] = 200.0f;
+                }
                 BaseDemodModule::initb();
+
+                if (d_nadir_engine)
+                {
+                    const float fs = float(d_samplerate);
+                    const float rs = float(d_symbolrate);
+                    if (is_bpsk)
+                        nadir_psk = std::make_unique<nadirstation::dsp::PskDemod>(fs, rs, d_rrc_alpha, d_loop_bw);
+                    else
+                    {
+                        nadir_qpsk = std::make_unique<nadirstation::dsp::QpskDemod>();
+                        nadir_qpsk->setOffsetQ(is_oqpsk);
+                        const float tbw = d_nadir_timing_bw > 0.0f ? d_nadir_timing_bw : d_loop_bw;
+                        nadir_qpsk->configure(fs, rs, d_rrc_alpha, d_loop_bw, tbw);
+                    }
+                    return;
+                }
 
                 // RRC
                 rrc = std::make_shared<dsp::FIRBlock<complex_t>>(agc->output_stream, dsp::firdes::root_raised_cosine(1, final_samplerate, d_symbolrate, d_rrc_alpha, d_rrc_taps));
@@ -247,6 +278,11 @@ namespace satdump
 
             void PSKDemodModule::process()
             {
+                if (d_nadir_engine)
+                {
+                    processNadir();
+                    return;
+                }
                 if (input_data_type == DATA_FILE)
                     filesize = file_source->getFilesize();
                 else
@@ -381,6 +417,138 @@ namespace satdump
                     stop();
             }
 
+            // Optional path: NadirStation's PskDemod/QpskDemod instead of the SatDump block chain
+            // (rrc / costas / MM clock recovery). The base module still handles input, FFT display and
+            // AGC; the demodulator consumes the AGC output stream and emits int8 soft symbols in the
+            // same format as the standard path (BPSK: 1 per symbol; QPSK/OQPSK: I,Q pairs, RMS 50/100).
+            void PSKDemodModule::processNadir()
+            {
+                if (input_data_type == DATA_FILE)
+                    filesize = file_source->getFilesize();
+                else
+                    filesize = 0;
+
+                if (output_data_type == DATA_FILE)
+                {
+                    data_out = std::ofstream(d_output_file_hint + ".soft", std::ios::binary);
+                    d_output_file = d_output_file_hint + ".soft";
+                }
+
+                logger->info("Constellation : " + constellation_type + " (NadirStation demodulator)");
+                logger->info("Using input baseband " + d_input_file);
+                logger->info("Demodulating to " + d_output_file_hint + ".soft");
+                logger->info("Buffer size : %d", d_buffer_size);
+
+                time_t lastTime = 0;
+                BaseDemodModule::start();
+
+                std::vector<std::complex<float>> iq;
+                std::vector<complex_t> cbuf;
+                std::vector<std::complex<float>> symbols;
+                const int chunkMax = d_buffer_size;
+                while (demod_should_run())
+                {
+                    const int n = agc->output_stream->read();
+                    if (n <= 0)
+                    {
+                        agc->output_stream->flush();
+                        continue;
+                    }
+                    for (int off = 0; off < n; off += chunkMax)
+                    {
+                        const int m = std::min(chunkMax, n - off);
+                        iq.resize(std::size_t(m));
+                        for (int i = 0; i < m; i++)
+                        {
+                            const complex_t z = agc->output_stream->readBuf[off + i];
+                            iq[std::size_t(i)] = std::complex<float>(z.real, z.imag);
+                        }
+                        symbols.clear();
+                        float carrierOffsetHz = 0.0f;
+                        if (is_bpsk)
+                        {
+                            auto r = nadir_psk->process(iq);
+                            symbols = std::move(r.symbols);
+                            carrierOffsetHz = r.carrierOffsetHz;
+                        }
+                        else
+                        {
+                            auto r = nadir_qpsk->process(iq);
+                            symbols = std::move(r.symbols);
+                            carrierOffsetHz = r.carrierOffsetHz;
+                        }
+                        const int dat_size = int(symbols.size());
+                        if (dat_size <= 0)
+                            continue;
+
+                        cbuf.resize(std::size_t(dat_size));
+                        for (int i = 0; i < dat_size; i++)
+                            cbuf[std::size_t(i)] = complex_t(symbols[std::size_t(i)].real(), symbols[std::size_t(i)].imag());
+                        constellation.pushComplex(cbuf.data(), dat_size);
+                        snr_update(cbuf.data(), dat_size);
+                        snr = snr_read();
+                        if (snr > peak_snr)
+                            peak_snr = snr;
+                        pushSNRAudioFeedback(dat_size, d_symbolrate);
+                        display_freq = carrierOffsetHz;
+
+                        constexpr float k_sym_pow_ema = 0.01f;
+                        constexpr float k_sym_pow_eps = 1e-6f;
+                        if (is_bpsk)
+                        {
+                            float pow_acc = 0.0f;
+                            for (int i = 0; i < dat_size; i++)
+                            {
+                                const float v = symbols[std::size_t(i)].real();
+                                pow_acc += v * v;
+                            }
+                            pow_acc /= (float)dat_size;
+                            const float scale = 50.0f / std::max(std::sqrt(d_sym_pow), k_sym_pow_eps);
+                            d_sym_pow += k_sym_pow_ema * (pow_acc - d_sym_pow);
+                            for (int i = 0; i < dat_size; i++)
+                                sym_buffer[i] = clamp(symbols[std::size_t(i)].real() * scale);
+                        }
+                        else
+                        {
+                            float pow_acc = 0.0f;
+                            for (int i = 0; i < dat_size; i++)
+                            {
+                                const float re = symbols[std::size_t(i)].real(), im = symbols[std::size_t(i)].imag();
+                                pow_acc += re * re + im * im;
+                            }
+                            pow_acc /= (float)dat_size;
+                            const float scale = 100.0f / std::max(std::sqrt(d_sym_pow), k_sym_pow_eps);
+                            d_sym_pow += k_sym_pow_ema * (pow_acc - d_sym_pow);
+                            for (int i = 0; i < dat_size; i++)
+                            {
+                                sym_buffer[i * 2] = clamp(symbols[std::size_t(i)].real() * scale);
+                                sym_buffer[i * 2 + 1] = clamp(symbols[std::size_t(i)].imag() * scale);
+                            }
+                        }
+
+                        if (output_data_type == DATA_FILE)
+                            data_out.write((char *)sym_buffer, is_bpsk ? dat_size : dat_size * 2);
+                        else
+                            output_fifo->write((uint8_t *)sym_buffer, is_bpsk ? dat_size : dat_size * 2);
+                    }
+                    agc->output_stream->flush();
+
+                    if (input_data_type == DATA_FILE)
+                        progress = file_source->getPosition();
+                    if (input_data_type == DATA_FILE && time(NULL) % 10 == 0 && lastTime != time(NULL))
+                    {
+                        lastTime = time(NULL);
+                        logger->info("Progress " + std::to_string(round(((double)progress / (double)filesize) * 1000.0) / 10.0) + "%, SNR : " + std::to_string(snr) + "dB," +
+                                     " Peak SNR: " + std::to_string(peak_snr) + "dB");
+                    }
+                }
+
+                logger->info("Demodulation finished");
+
+                if (input_data_type == DATA_FILE)
+                    stop();
+            }
+
             nlohmann::json PSKDemodModule::getModuleStats()
             {
                 nlohmann::json v; // auto v = satdump::pipeline::base::FileStreamToFileStreamModule::getModuleStats();
@@ -395,6 +563,13 @@ namespace satdump
             {
                 // Stop
                 BaseDemodModule::stop();
+
+                if (d_nadir_engine)
+                {
+                    if (output_data_type == DATA_FILE)
+                        data_out.close();
+                    return;
+                }
 
                 rrc->stop();
                 if (d_has_carrier)

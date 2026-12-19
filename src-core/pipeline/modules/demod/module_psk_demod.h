@@ -7,6 +7,7 @@
 #include "common/dsp/pll/costas_loop.h"
 #include "common/dsp/pll/pll_carrier_tracking.h"
 #include "module_demod_base.h"
+#include "nadir_demod.h"
 
 namespace satdump
 {
@@ -53,12 +54,22 @@ namespace satdump
 
                 int8_t *sym_buffer;
 
+                // Optional alternate demod engine ("demod_engine": "nadir"): NadirStation's PskDemod /
+                // QpskDemod, which does its own resampling, matched filtering, carrier acquisition and
+                // symbol-rate tracking. Only bpsk / qpsk / oqpsk; everything else falls back to the
+                // standard SatDump block chain.
+                bool d_nadir_engine = false;
+                float d_nadir_timing_bw = 0.0f; // QPSK/OQPSK timing loop bandwidth, 0 = use pll_bw
+                std::unique_ptr<nadirstation::dsp::PskDemod> nadir_psk;
+                std::unique_ptr<nadirstation::dsp::QpskDemod> nadir_qpsk;
+
             public:
                 PSKDemodModule(std::string input_file, std::string output_file_hint, nlohmann::json parameters);
                 ~PSKDemodModule();
                 void init();
                 void stop();
                 void process();
+                void processNadir();
 
                 nlohmann::json getModuleStats();
 
@@ -85,6 +96,8 @@ namespace satdump
                     v["carrier_pll_bw"] = 0;
                     v["carrier_pll_max_offset"] = 3.14;
                     v["costas_max_offset"] = 1.0;
+                    v["demod_engine"] = "satdump";
+                    v["timing_bw"] = 0.0;
                     return v;
                 } // TODOREWORK
                 static std::shared_ptr<ProcessingModule> getInstance(std::string input_file, std::string output_file_hint, nlohmann::json parameters);
