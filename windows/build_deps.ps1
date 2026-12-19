@@ -351,9 +351,12 @@ ninja install
 cd ../..
 
 if(!$is_arm) {
-    # Boost
-    git clone https://github.com/boostorg/boost --depth 1 -b boost-1.92.0 --recursive
-    cd boost
+    # Boost (official CMake source archive). A recursive git clone fetches 150+ submodules
+    # one by one and fails when any single fetch stalls; the release archive is one download.
+    $boostUrl = "https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.tar.xz"
+    Invoke-CheckedNative "curl" @("-L", "--retry", "5", "--retry-delay", "5", "-o", "boost.tar.xz", $boostUrl)
+    Invoke-CheckedNative "tar" @("-xf", "boost.tar.xz")
+    cd boost-1.92.0
     mkdir build
     cd build
     cmake $cmake_params .. -DBUILD_SHARED_LIBS=ON
