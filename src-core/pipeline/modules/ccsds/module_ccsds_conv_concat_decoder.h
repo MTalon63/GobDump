@@ -20,6 +20,8 @@ namespace satdump
     {
         namespace ccsds
         {
+            struct NadirCcsdsEngine;
+
             /*
             This decoder is meant to decode convolutional r=2 k=7 codes
             concatenated with Reed-Solomon parity bits. This soft of FEC
@@ -200,10 +202,21 @@ namespace satdump
                 float peak_mer = 0.0f;
                 float avg_mer = 0.0f;
 
+                // Optional NadirStation decoder engine ("decoder_engine": "nadir"). The standard SatDump
+                // path is untouched and remains the default; unsupported parameter combinations fall
+                // back to it with a warning in the constructor.
+                bool d_nadir_decoder = false;
+                bool d_nadir_rescue = true;
+                double d_nadir_rescue_budget = 0.5;
+                int d_nadir_rescue_threads = 0;
+                int d_nadir_miss_limit = 1;
+                std::unique_ptr<NadirCcsdsEngine> nadir_engine;
+
             public:
                 CCSDSConvConcatDecoderModule(std::string input_file, std::string output_file_hint, nlohmann::json parameters);
                 ~CCSDSConvConcatDecoderModule();
                 void process();
+                void processNadir();
                 void drawUI(bool window);
 
                 nlohmann::json getModuleStats();

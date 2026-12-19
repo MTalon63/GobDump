@@ -174,6 +174,10 @@ namespace satdump
                     {
                         nadir_qpsk = std::make_unique<nadirstation::dsp::QpskDemod>();
                         nadir_qpsk->setOffsetQ(is_oqpsk);
+                        // ELEKTRO-L HRIT acquisition in NadirStation: average 8 fourth-power spectra and
+                        // only search +-80 kHz around the tuned frequency (needed at low SNR).
+                        if (is_oqpsk)
+                            nadir_qpsk->setAcquisition(8, 80000.0f);
                         const float tbw = d_nadir_timing_bw > 0.0f ? d_nadir_timing_bw : d_loop_bw;
                         nadir_qpsk->configure(fs, rs, d_rrc_alpha, d_loop_bw, tbw);
                     }
@@ -481,55 +485,64 @@ namespace satdump
                         if (dat_size <= 0)
                             continue;
 
-                        cbuf.resize(std::size_t(dat_size));
-                        for (int i = 0; i < dat_size; i++)
-                            cbuf[std::size_t(i)] = complex_t(symbols[std::size_t(i)].real(), symbols[std::size_t(i)].imag());
-                        constellation.pushComplex(cbuf.data(), dat_size);
-                        snr_update(cbuf.data(), dat_size);
-                        snr = snr_read();
-                        if (snr > peak_snr)
-                            peak_snr = snr;
-                        pushSNRAudioFeedback(dat_size, d_symbolrate);
-                        display_freq = carrierOffsetHz;
-
                         constexpr float k_sym_pow_ema = 0.01f;
                         constexpr float k_sym_pow_eps = 1e-6f;
-                        if (is_bpsk)
+                        // An acquisition can release a whole acquisition buffer's worth of symbols in one
+                        // call (several times d_buffer_size), so emit in slices that fit sym_buffer.
+                        const int maxSym = std::max(1, d_buffer_size);
+                        for (int base = 0; base < dat_size; base += maxSym)
                         {
-                            float pow_acc = 0.0f;
-                            for (int i = 0; i < dat_size; i++)
-                            {
-                                const float v = symbols[std::size_t(i)].real();
-                                pow_acc += v * v;
-                            }
-                            pow_acc /= (float)dat_size;
-                            const float scale = 50.0f / std::max(std::sqrt(d_sym_pow), k_sym_pow_eps);
-                            d_sym_pow += k_sym_pow_ema * (pow_acc - d_sym_pow);
-                            for (int i = 0; i < dat_size; i++)
-                                sym_buffer[i] = clamp(symbols[std::size_t(i)].real() * scale);
-                        }
-                        else
-                        {
-                            float pow_acc = 0.0f;
-                            for (int i = 0; i < dat_size; i++)
-                            {
-                                const float re = symbols[std::size_t(i)].real(), im = symbols[std::size_t(i)].imag();
-                                pow_acc += re * re + im * im;
-                            }
-                            pow_acc /= (float)dat_size;
-                            const float scale = 100.0f / std::max(std::sqrt(d_sym_pow), k_sym_pow_eps);
-                            d_sym_pow += k_sym_pow_ema * (pow_acc - d_sym_pow);
-                            for (int i = 0; i < dat_size; i++)
-                            {
-                                sym_buffer[i * 2] = clamp(symbols[std::size_t(i)].real() * scale);
-                                sym_buffer[i * 2 + 1] = clamp(symbols[std::size_t(i)].imag() * scale);
-                            }
-                        }
+                            const int count = std::min(maxSym, dat_size - base);
+                            cbuf.resize(static_cast<std::size_t>(count));
+                            for (int i = 0; i < count; i++)
+                                cbuf[static_cast<std::size_t>(i)] = complex_t(symbols[static_cast<std::size_t>(base + i)].real(),
+                                                                              symbols[static_cast<std::size_t>(base + i)].imag());
+                            constellation.pushComplex(cbuf.data(), count);
+                            snr_update(cbuf.data(), count);
+                            snr = snr_read();
+                            if (snr > peak_snr)
+                                peak_snr = snr;
+                            pushSNRAudioFeedback(count, d_symbolrate);
+                            display_freq = carrierOffsetHz;
 
-                        if (output_data_type == DATA_FILE)
-                            data_out.write((char *)sym_buffer, is_bpsk ? dat_size : dat_size * 2);
-                        else
-                            output_fifo->write((uint8_t *)sym_buffer, is_bpsk ? dat_size : dat_size * 2);
+                            if (is_bpsk)
+                            {
+                                float pow_acc = 0.0f;
+                                for (int i = 0; i < count; i++)
+                                {
+                                    const float v = symbols[static_cast<std::size_t>(base + i)].real();
+                                    pow_acc += v * v;
+                                }
+                                pow_acc /= (float)count;
+                                const float scale = 50.0f / std::max(std::sqrt(d_sym_pow), k_sym_pow_eps);
+                                d_sym_pow += k_sym_pow_ema * (pow_acc - d_sym_pow);
+                                for (int i = 0; i < count; i++)
+                                    sym_buffer[i] = clamp(symbols[static_cast<std::size_t>(base + i)].real() * scale);
+                            }
+                            else
+                            {
+                                float pow_acc = 0.0f;
+                                for (int i = 0; i < count; i++)
+                                {
+                                    const float re = symbols[static_cast<std::size_t>(base + i)].real();
+                                    const float im = symbols[static_cast<std::size_t>(base + i)].imag();
+                                    pow_acc += re * re + im * im;
+                                }
+                                pow_acc /= (float)count;
+                                const float scale = 100.0f / std::max(std::sqrt(d_sym_pow), k_sym_pow_eps);
+                                d_sym_pow += k_sym_pow_ema * (pow_acc - d_sym_pow);
+                                for (int i = 0; i < count; i++)
+                                {
+                                    sym_buffer[i * 2] = clamp(symbols[static_cast<std::size_t>(base + i)].real() * scale);
+                                    sym_buffer[i * 2 + 1] = clamp(symbols[static_cast<std::size_t>(base + i)].imag() * scale);
+                                }
+                            }
+
+                            if (output_data_type == DATA_FILE)
+                                data_out.write((char *)sym_buffer, is_bpsk ? count : count * 2);
+                            else
+                                output_fifo->write((uint8_t *)sym_buffer, is_bpsk ? count : count * 2);
+                        }
                     }
                     agc->output_stream->flush();
 
