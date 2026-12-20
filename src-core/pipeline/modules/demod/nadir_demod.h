@@ -4,6 +4,11 @@
 // licensed under AGPL-3.0. Remove this header to drop the optional engine.
 // C++17 adaptation: std::span replaced by pointer+count in spectrumPower().
 #pragma once
+#if defined(__GNUC__)
+#define NADIR_NOINLINE __attribute__((noinline))
+#else
+#define NADIR_NOINLINE
+#endif
 #include <complex>
 #include <cstdint>
 #include <cstddef>
@@ -11,8 +16,37 @@
 #include <array>
 #include <cmath>
 #include <deque>
+#include <cstring>
+#if defined(__GNUC__) || defined(__clang__)
+#define NADIR_FORCEINLINE inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define NADIR_FORCEINLINE __forceinline
+#else
+#define NADIR_FORCEINLINE inline
+#endif
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#define NADIR_AVX2_DISPATCH 1
+#define NADIR_AVX2_TARGET __attribute__((target("avx2,fma")))
+#define NADIR_AVX2_INLINE inline __attribute__((always_inline, target("avx2,fma")))
+#else
+#define NADIR_AVX2_TARGET
+#define NADIR_AVX2_INLINE inline
+#endif
 
 namespace nadirstation::dsp {
+#if defined(NADIR_AVX2_DISPATCH)
+inline bool nadirAvx2Available() {
+    static const bool available = []() {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+    }();
+    return available;
+}
+#else
+inline bool nadirAvx2Available() { return false; }
+#endif
 
 struct SpectrumResult {
     std::vector<float> db;
@@ -35,6 +69,8 @@ struct DPSKResult {
     std::vector<uint8_t> bits;
     std::vector<float> soft;
     std::vector<std::complex<float>> symbols;
+    const std::complex<float>* symbolsView = nullptr;
+    std::size_t symbolsViewCount = 0;
     float carrierOffsetHz = 0.0f;
     float timingQuality = 0.0f;
 };
@@ -191,8 +227,10 @@ public:
     void configure(float sampleRate, float symbolRate = 3000000.0f, float rrcAlpha = 0.5f,
                    float carrierLoopBw = 0.004f, float timingLoopBw = 0.0008f);
     void setInitialCarrierOffset(float radiansPerSample) { initialCarrierOffset_ = radiansPerSample; }
+    void setAvx2(bool on) { useAvx2_ = on; }
     void reset();
     DPSKResult process(const std::vector<std::complex<float>>& iq);
+    DPSKResult process(const std::complex<float>* data, std::size_t count);
 
     float sampleRate() const { return rate_; }
     float inputSampleRate() const { return inRate_; }
@@ -242,8 +280,18 @@ public:
 private:
     void acquire();
     void acquireOqpsk();
-    void track(std::complex<float> z, DPSKResult& out);
-    std::complex<float> mf(double t) const;
+    void track(float zr, float zi, DPSKResult& out);
+    void trackOqpsk(float zr, float zi, DPSKResult& out);
+#if defined(NADIR_AVX2_DISPATCH)
+    NADIR_AVX2_TARGET void trackOqpskAvx2(float zr, float zi, DPSKResult& out);
+    template <int TAPS> NADIR_AVX2_TARGET void trackOqpskAvx2T(float zr, float zi, DPSKResult& out);
+    template <int TAPS> NADIR_AVX2_TARGET DPSKResult processFastOqpskAvx2T(const std::complex<float>* data, std::size_t count);
+    NADIR_AVX2_TARGET DPSKResult processFastOqpskAvx2(const std::complex<float>* data, std::size_t count);
+#endif
+    void pruneBuf();
+    void mfPair(double t, float& re, float& im) const;
+    float mfRe(double t) const;
+    float mfIm(double t) const;
 
     // Below 1.5 samples a symbol (RTL-SDR at 3.2 MS/s for the 3 Msym/s HRIT link) the tuner's IF
     // filter and the sampling cut away the roll-off, so Gardner has almost nothing to work from and
@@ -263,8 +311,8 @@ private:
     bool rectPulse_ = false;                       // integrate-and-dump matched filter
     int acqBlocks_ = 1;                            // fourth-power spectra averaged at acquisition
     float acqMaxHz_ = 0.0f;                        // search limit, Hz (0 = whole band)
-    double cErrRms_ = 0.0, tErrRms_ = 0.0;        // diagnostics: detector jitter
-    double cErrAcc_ = 0.0, tErrAcc_ = 0.0; long cErrN_ = 0, tErrN_ = 0;
+    float cErrRms_ = 0.0f, tErrRms_ = 0.0f;       // diagnostics: detector jitter
+    float cErrAcc_ = 0.0f, tErrAcc_ = 0.0f; long cErrN_ = 0, tErrN_ = 0;
     float mfSymbols_ = -6.0f;                      // matched-filter half span, symbols (negative: no taper)
     std::complex<float> dc_{0.0f, 0.0f};
     float inRate_ = 6e6f, rate_ = 6e6f, symbolRate_ = 3e6f, alpha_ = 0.5f;
@@ -272,6 +320,7 @@ private:
     int decim_ = 1;
     double sps_ = 2.0;
     bool configured_ = false;
+    bool useAvx2_ = true;
     float initialCarrierOffset_ = 0.0f;
 
     std::vector<float> aaTaps_;
@@ -284,31 +333,41 @@ private:
     double phase_ = 0.0, freq_ = 0.0, cKp_ = 0.0, cKi_ = 0.0, tKp_ = 0.0, tKi_ = 0.0;
     // The carrier NCO as a rotating phasor instead of cos/sin per sample; re-derived from phase_
     // and freq_ every kNcoResync samples so rounding and the small-angle updates cannot drift.
-    std::complex<double> rot_{1.0, 0.0}, step_{1.0, 0.0};
+    std::complex<float> rot_{1.0f, 0.0f}, step_{1.0f, 0.0f};
     int ncoCount_ = 0;
     static constexpr int kNcoResync = 256;
 
     int half_ = 8;                      // matched filter half span, samples
+    int mfTaps_ = 24;                   // polyphase row length; padded to a multiple of 8 when tail >= 4
     static constexpr int kPhases = 256;
     std::vector<float> table_;          // RRC at tau = -(half+1) .. (half+1), step 1/kPhases
     // The same filter laid out for evaluation: row r (0..kPhases) holds the 2*half+2 taps for
     // fractional position r/kPhases, every tap repeated for the re and im lanes, contiguous.
-    std::vector<float> poly_;
+    std::vector<float> poly_;            // scalar taps per polyphase row (taps floats per row)
     float agcScale_ = 1.0f;
     int agcCount_ = 0;
 
-    std::vector<std::complex<float>> buf_;   // NCO-corrected samples; buf_[0] is sample base_
+    std::vector<float> bufRe_, bufIm_;      // NCO-corrected samples, real and imag; index 0 is sample base_
+    std::vector<std::complex<float>> fastOut_;
+    std::size_t bufLen_ = 0;                // live entries in bufRe_/bufIm_ (capacity is fixed at configure)
+    static constexpr std::size_t kBufCap = 262144;
     double base_ = 0.0;
+    double bufEnd_ = 0.0;               // base_ + buf_.size(), kept in step to avoid per-sample conversion
     double next_ = 0.0;                 // next on-time instant (absolute sample number)
     double period_ = 2.0;
+    double lookAhead_ = 0.0;            // oqpsk_ ? 0.5*period_ + 1 : 0
+    double aheadTail_ = 0.0;            // half_ + 2
+    double sampleTrigger_ = 0.0;        // next_ + lookAhead_ + aheadTail_
+    double periodMin_ = 0.0, periodMax_ = 0.0;
     std::complex<float> prevSym_{0, 0};
-    double ampAvg_ = 0.0;
+    float ampAvg_ = 0.0f;
 
     std::vector<std::complex<float>> acqBuf_;
     std::size_t acqLength_ = 65536;
     bool acquiring_ = true;
-    double lock_ = 0.0;
+    float lock_ = 0.0f;
     long long unlockedSymbols_ = 0;
+    unsigned lockSkip_ = 0;
     int acquisitions_ = 0;
 };
 
@@ -1354,6 +1413,11 @@ inline void QpskDemod::configure(float sampleRate, float symbolRate, float rrcAl
     // long-standing 4-symbol span with a Hann taper; setMatchedFilterSymbols() changes it.
     const double mfSym = std::max(2.0, std::fabs(static_cast<double>(mfSymbols_)));
     half_ = static_cast<int>(std::ceil(mfSym * sps_));
+    {
+        const int rawTaps = 2 * half_ + 2;
+        const int rem = rawTaps & 7;
+        mfTaps_ = rem >= 4 ? rawTaps + (8 - rem) : rawTaps;
+    }
     const int span = half_ + 1;
     table_.assign(static_cast<std::size_t>(2 * span * kPhases + 1), 0.0f);
     double sum = 0.0;
@@ -1422,14 +1486,11 @@ inline void QpskDemod::configure(float sampleRate, float symbolRate, float rrcAl
     }
     for (auto& v : table_) v = static_cast<float>(v / sum);
     {
-        const int taps = 2 * half_ + 2;
-        poly_.assign(static_cast<std::size_t>((kPhases + 1) * taps * 2), 0.0f);
+        const int rawTaps = 2 * half_ + 2;
+        poly_.assign(static_cast<std::size_t>((kPhases + 1) * mfTaps_), 0.0f);
         for (int r = 0; r <= kPhases; ++r)
-            for (int j = 0; j < taps; ++j) {
-                const float v = table_[static_cast<std::size_t>(r + (2 * half_ + 1 - j) * kPhases)];
-                poly_[static_cast<std::size_t>((r * taps + j) * 2)] = v;
-                poly_[static_cast<std::size_t>((r * taps + j) * 2 + 1)] = v;
-            }
+            for (int j = 0; j < rawTaps; ++j)
+                poly_[static_cast<std::size_t>(r * mfTaps_ + j)] = table_[static_cast<std::size_t>(r + (2 * half_ + 1 - j) * kPhases)];
     }
     loopGains(cBw_, cKp_, cKi_, zeta_);
     loopGains(tBw_, tKp_, tKi_, zeta_);
@@ -1444,12 +1505,22 @@ inline void QpskDemod::reset() {
     aaPhase_ = 0;
     power_ = 1.0f;
     phase_ = 0.0;
+    rot_ = {1.0f, 0.0f};
+    step_ = {1.0f, 0.0f};
     freq_ = initialCarrierOffset_;
     ncoCount_ = 0;
-    buf_.clear();
+    bufRe_.assign(kBufCap, 0.0f);
+    bufIm_.assign(kBufCap, 0.0f);
+    bufLen_ = 0;
     base_ = 0.0;
+    bufEnd_ = 0.0;
     next_ = static_cast<double>(half_ + 2) + timingOffset_;
     period_ = sps_;
+    aheadTail_ = static_cast<double>(mfTaps_ - half_) + 4.0;
+    lookAhead_ = oqpsk_ ? 0.5 * period_ + 1.0 : 0.0;
+    sampleTrigger_ = next_ + lookAhead_ + aheadTail_;
+    periodMin_ = sps_ * (1.0 - clampFrac_);
+    periodMax_ = sps_ * (1.0 + clampFrac_);
     prevSym_ = {0, 0};
     ampAvg_ = 0.0;
     acqBuf_.clear();
@@ -1496,10 +1567,17 @@ inline void QpskDemod::acquire() {
     if (bin > static_cast<double>(n) / 2.0) bin -= static_cast<double>(n);
     freq_ = 2.0 * kPi * (bin / static_cast<double>(n)) / 4.0;
     phase_ = 0.0;
-    buf_.clear();
+    rot_ = {1.0f, 0.0f};
+    step_ = {1.0f, 0.0f};
+    bufLen_ = 0;
     base_ = 0.0;
+    bufEnd_ = 0.0;
     next_ = static_cast<double>(half_ + 2) + timingOffset_;
     period_ = sps_;
+    lookAhead_ = oqpsk_ ? 0.5 * period_ + 1.0 : 0.0;
+    sampleTrigger_ = next_ + lookAhead_ + aheadTail_;
+    periodMin_ = sps_ * (1.0 - clampFrac_);
+    periodMax_ = sps_ * (1.0 + clampFrac_);
     prevSym_ = {0, 0};
     ampAvg_ = 0.0;
     lock_ = 0.0;
@@ -1563,38 +1641,294 @@ inline void QpskDemod::acquireOqpsk() {
     next_ = timing + std::ceil((next_ - timing) / sps_) * sps_;
 }
 
-inline std::complex<float> QpskDemod::mf(double t) const {
-    // y(t) = sum_k x[k] h(t - k), k from floor(t)-half .. floor(t)+half+1, evaluated from the
-    // contiguous polyphase rows built in configure().
-    const double ft = static_cast<double>(static_cast<long long>(t));   // t is positive
-    const double mu = t - ft;
-    const long first = static_cast<long>(ft - base_) - half_;
-    const int taps = 2 * half_ + 2;
-    const int r = static_cast<int>(mu * kPhases + 0.5);
-    const float* h = poly_.data() + static_cast<std::size_t>(r) * taps * 2;
-    const float* x = reinterpret_cast<const float*>(buf_.data() + first);
+inline void QpskDemod::pruneBuf() {
+    const double keepFrom = bufLen_ > 16384 ? std::floor(next_) - static_cast<double>(half_) - 4.0 : base_;
+    if (keepFrom - base_ > 16384.0) {
+        const std::size_t drop = static_cast<std::size_t>(keepFrom - base_);
+        const std::size_t remain = bufLen_ - drop;
+        std::memmove(bufRe_.data(), bufRe_.data() + drop, remain * sizeof(float));
+        std::memmove(bufIm_.data(), bufIm_.data() + drop, remain * sizeof(float));
+        bufLen_ = remain;
+        base_ += static_cast<double>(drop);
+    }
+}
+
+NADIR_FORCEINLINE float qpskDotTaps(const float* x, const float* h, int taps) {
+    int j = 0;
 #if defined(__SSE2__)
-    __m128 acc = _mm_setzero_ps();
-    for (int j = 0; j < taps; j += 2)
-        acc = _mm_add_ps(acc, _mm_mul_ps(_mm_loadu_ps(x + 2 * j), _mm_loadu_ps(h + 2 * j)));
-    alignas(16) float l[4];
-    _mm_store_ps(l, acc);
-    return {l[0] + l[2], l[1] + l[3]};
+    __m128 s0 = _mm_setzero_ps(), s1 = _mm_setzero_ps();
+    for (; j + 8 <= taps; j += 8) {
+        s0 = _mm_add_ps(s0, _mm_mul_ps(_mm_loadu_ps(x + j), _mm_loadu_ps(h + j)));
+        s1 = _mm_add_ps(s1, _mm_mul_ps(_mm_loadu_ps(x + j + 4), _mm_loadu_ps(h + j + 4)));
+    }
+    for (; j + 4 <= taps; j += 4)
+        s0 = _mm_add_ps(s0, _mm_mul_ps(_mm_loadu_ps(x + j), _mm_loadu_ps(h + j)));
+    alignas(16) float lane[4];
+    _mm_store_ps(lane, _mm_add_ps(s0, s1));
+    float r = lane[0] + lane[1] + lane[2] + lane[3];
+    for (; j < taps; ++j) r += x[j] * h[j];
+    return r;
 #else
-    float re = 0.0f, im = 0.0f;
-    for (int j = 0; j < taps; ++j) { re += x[2 * j] * h[2 * j]; im += x[2 * j + 1] * h[2 * j + 1]; }
-    return {re, im};
+    float r = 0.0f;
+    for (; j < taps; ++j) r += x[j] * h[j];
+    return r;
 #endif
 }
 
+#if defined(NADIR_AVX2_DISPATCH)
+NADIR_AVX2_INLINE float qpskHsum256(__m256 v) {
+    __m128 lo = _mm256_castps256_ps128(v);
+    __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 s = _mm_add_ps(lo, hi);
+    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+    return _mm_cvtss_f32(s);
+}
+
+template <int TAPS>
+NADIR_AVX2_INLINE float qpskDotTapsNAvx2(const float* x, const float* h) {
+    int j = 0;
+    __m256 s0 = _mm256_setzero_ps(), s1 = _mm256_setzero_ps();
+    for (; j + 16 <= TAPS; j += 16) {
+        s0 = _mm256_fmadd_ps(_mm256_loadu_ps(x + j), _mm256_loadu_ps(h + j), s0);
+        s1 = _mm256_fmadd_ps(_mm256_loadu_ps(x + j + 8), _mm256_loadu_ps(h + j + 8), s1);
+    }
+    for (; j + 8 <= TAPS; j += 8)
+        s0 = _mm256_fmadd_ps(_mm256_loadu_ps(x + j), _mm256_loadu_ps(h + j), s0);
+    s0 = _mm256_add_ps(s0, s1);
+    float r = qpskHsum256(s0);
+    for (; j < TAPS; ++j) r += x[j] * h[j];
+    return r;
+}
+
+template <int TAPS>
+NADIR_AVX2_INLINE void qpskDotPairNAvx2(const float* xr, const float* xi, const float* h, float& re, float& im) {
+    int j = 0;
+    __m256 r0 = _mm256_setzero_ps(), r1 = _mm256_setzero_ps();
+    __m256 i0 = _mm256_setzero_ps(), i1 = _mm256_setzero_ps();
+    for (; j + 16 <= TAPS; j += 16) {
+        const __m256 h0 = _mm256_loadu_ps(h + j);
+        const __m256 h1 = _mm256_loadu_ps(h + j + 8);
+        r0 = _mm256_fmadd_ps(_mm256_loadu_ps(xr + j), h0, r0);
+        r1 = _mm256_fmadd_ps(_mm256_loadu_ps(xr + j + 8), h1, r1);
+        i0 = _mm256_fmadd_ps(_mm256_loadu_ps(xi + j), h0, i0);
+        i1 = _mm256_fmadd_ps(_mm256_loadu_ps(xi + j + 8), h1, i1);
+    }
+    for (; j + 8 <= TAPS; j += 8) {
+        const __m256 h0 = _mm256_loadu_ps(h + j);
+        r0 = _mm256_fmadd_ps(_mm256_loadu_ps(xr + j), h0, r0);
+        i0 = _mm256_fmadd_ps(_mm256_loadu_ps(xi + j), h0, i0);
+    }
+    r0 = _mm256_add_ps(r0, r1);
+    i0 = _mm256_add_ps(i0, i1);
+    float rr = qpskHsum256(r0);
+    float ii = qpskHsum256(i0);
+    for (; j < TAPS; ++j) { rr += xr[j] * h[j]; ii += xi[j] * h[j]; }
+    re = rr; im = ii;
+}
+
+template <int TAPS>
+NADIR_AVX2_INLINE __m256 qpskDotTapsVecNAvx2(const float* x, const float* h) {
+    int j = 0;
+    __m256 s0 = _mm256_setzero_ps(), s1 = _mm256_setzero_ps();
+    for (; j + 16 <= TAPS; j += 16) {
+        s0 = _mm256_fmadd_ps(_mm256_loadu_ps(x + j), _mm256_loadu_ps(h + j), s0);
+        s1 = _mm256_fmadd_ps(_mm256_loadu_ps(x + j + 8), _mm256_loadu_ps(h + j + 8), s1);
+    }
+    for (; j + 8 <= TAPS; j += 8)
+        s0 = _mm256_fmadd_ps(_mm256_loadu_ps(x + j), _mm256_loadu_ps(h + j), s0);
+    return _mm256_add_ps(s0, s1);
+}
+
+template <int TAPS>
+NADIR_AVX2_INLINE void qpskDotPairVecNAvx2(const float* xr, const float* xi, const float* h, __m256& re, __m256& im) {
+    int j = 0;
+    __m256 r0 = _mm256_setzero_ps(), r1 = _mm256_setzero_ps();
+    __m256 i0 = _mm256_setzero_ps(), i1 = _mm256_setzero_ps();
+    for (; j + 16 <= TAPS; j += 16) {
+        const __m256 h0 = _mm256_loadu_ps(h + j);
+        const __m256 h1 = _mm256_loadu_ps(h + j + 8);
+        r0 = _mm256_fmadd_ps(_mm256_loadu_ps(xr + j), h0, r0);
+        r1 = _mm256_fmadd_ps(_mm256_loadu_ps(xr + j + 8), h1, r1);
+        i0 = _mm256_fmadd_ps(_mm256_loadu_ps(xi + j), h0, i0);
+        i1 = _mm256_fmadd_ps(_mm256_loadu_ps(xi + j + 8), h1, i1);
+    }
+    for (; j + 8 <= TAPS; j += 8) {
+        const __m256 h0 = _mm256_loadu_ps(h + j);
+        r0 = _mm256_fmadd_ps(_mm256_loadu_ps(xr + j), h0, r0);
+        i0 = _mm256_fmadd_ps(_mm256_loadu_ps(xi + j), h0, i0);
+    }
+    re = _mm256_add_ps(r0, r1);
+    im = _mm256_add_ps(i0, i1);
+}
+
+NADIR_AVX2_INLINE void qpskHsum4(__m256 v0, __m256 v1, __m256 v2, __m256 v3,
+                                  float& o0, float& o1, float& o2, float& o3) {
+    __m256 s01 = _mm256_add_ps(_mm256_permute2f128_ps(v0, v1, 0x20), _mm256_permute2f128_ps(v0, v1, 0x31));
+    __m256 t01 = _mm256_add_ps(s01, _mm256_permute_ps(s01, 0x4E));
+    __m256 u01 = _mm256_add_ps(t01, _mm256_permute_ps(t01, 0xB1));
+    o0 = _mm_cvtss_f32(_mm256_castps256_ps128(u01));
+    o1 = _mm_cvtss_f32(_mm256_extractf128_ps(u01, 1));
+    __m256 s23 = _mm256_add_ps(_mm256_permute2f128_ps(v2, v3, 0x20), _mm256_permute2f128_ps(v2, v3, 0x31));
+    __m256 t23 = _mm256_add_ps(s23, _mm256_permute_ps(s23, 0x4E));
+    __m256 u23 = _mm256_add_ps(t23, _mm256_permute_ps(t23, 0xB1));
+    o2 = _mm_cvtss_f32(_mm256_castps256_ps128(u23));
+    o3 = _mm_cvtss_f32(_mm256_extractf128_ps(u23, 1));
+}
+
+
+NADIR_AVX2_INLINE float qpskDotTapsAvx2(const float* x, const float* h, int taps) {
+    switch (taps) {
+    case 14: return qpskDotTapsNAvx2<14>(x, h);
+    case 16: return qpskDotTapsNAvx2<16>(x, h);
+    case 18: return qpskDotTapsNAvx2<18>(x, h);
+    case 20: return qpskDotTapsNAvx2<20>(x, h);
+    case 22: return qpskDotTapsNAvx2<22>(x, h);
+    case 24: return qpskDotTapsNAvx2<24>(x, h);
+    case 26: return qpskDotTapsNAvx2<26>(x, h);
+    case 30: return qpskDotTapsNAvx2<30>(x, h);
+    case 32: return qpskDotTapsNAvx2<32>(x, h);
+    case 34: return qpskDotTapsNAvx2<34>(x, h);
+    default: {
+        int j = 0;
+        __m256 s0 = _mm256_setzero_ps(), s1 = _mm256_setzero_ps();
+        for (; j + 16 <= taps; j += 16) {
+            s0 = _mm256_fmadd_ps(_mm256_loadu_ps(x + j), _mm256_loadu_ps(h + j), s0);
+            s1 = _mm256_fmadd_ps(_mm256_loadu_ps(x + j + 8), _mm256_loadu_ps(h + j + 8), s1);
+        }
+        for (; j + 8 <= taps; j += 8)
+            s0 = _mm256_fmadd_ps(_mm256_loadu_ps(x + j), _mm256_loadu_ps(h + j), s0);
+        s0 = _mm256_add_ps(s0, s1);
+        float r = qpskHsum256(s0);
+        for (; j < taps; ++j) r += x[j] * h[j];
+        return r;
+    }
+    }
+}
+
+NADIR_AVX2_INLINE void qpskDotPairAvx2(const float* xr, const float* xi, const float* h, int taps, float& re, float& im) {
+    switch (taps) {
+    case 14: qpskDotPairNAvx2<14>(xr, xi, h, re, im); return;
+    case 16: qpskDotPairNAvx2<16>(xr, xi, h, re, im); return;
+    case 18: qpskDotPairNAvx2<18>(xr, xi, h, re, im); return;
+    case 20: qpskDotPairNAvx2<20>(xr, xi, h, re, im); return;
+    case 22: qpskDotPairNAvx2<22>(xr, xi, h, re, im); return;
+    case 24: qpskDotPairNAvx2<24>(xr, xi, h, re, im); return;
+    case 26: qpskDotPairNAvx2<26>(xr, xi, h, re, im); return;
+    case 30: qpskDotPairNAvx2<30>(xr, xi, h, re, im); return;
+    case 32: qpskDotPairNAvx2<32>(xr, xi, h, re, im); return;
+    case 34: qpskDotPairNAvx2<34>(xr, xi, h, re, im); return;
+    default: {
+        int j = 0;
+        __m256 r0 = _mm256_setzero_ps(), r1 = _mm256_setzero_ps();
+        __m256 i0 = _mm256_setzero_ps(), i1 = _mm256_setzero_ps();
+        for (; j + 16 <= taps; j += 16) {
+            const __m256 h0 = _mm256_loadu_ps(h + j);
+            const __m256 h1 = _mm256_loadu_ps(h + j + 8);
+            r0 = _mm256_fmadd_ps(_mm256_loadu_ps(xr + j), h0, r0);
+            r1 = _mm256_fmadd_ps(_mm256_loadu_ps(xr + j + 8), h1, r1);
+            i0 = _mm256_fmadd_ps(_mm256_loadu_ps(xi + j), h0, i0);
+            i1 = _mm256_fmadd_ps(_mm256_loadu_ps(xi + j + 8), h1, i1);
+        }
+        for (; j + 8 <= taps; j += 8) {
+            const __m256 h0 = _mm256_loadu_ps(h + j);
+            r0 = _mm256_fmadd_ps(_mm256_loadu_ps(xr + j), h0, r0);
+            i0 = _mm256_fmadd_ps(_mm256_loadu_ps(xi + j), h0, i0);
+        }
+        r0 = _mm256_add_ps(r0, r1);
+        i0 = _mm256_add_ps(i0, i1);
+        float rr = qpskHsum256(r0);
+        float ii = qpskHsum256(i0);
+        for (; j < taps; ++j) { rr += xr[j] * h[j]; ii += xi[j] * h[j]; }
+        re = rr; im = ii;
+    }
+    }
+}
+
+#endif
+
+NADIR_FORCEINLINE void QpskDemod::mfPair(double t, float& re, float& im) const {
+    const double ft = static_cast<double>(static_cast<long long>(t));
+    const double mu = t - ft;
+    const long first = static_cast<long>(ft - base_) - half_;
+    const int taps = mfTaps_;
+    const int r = static_cast<int>(mu * kPhases + 0.5);
+    const float* h = poly_.data() + static_cast<std::size_t>(r) * taps;
+    re = qpskDotTaps(bufRe_.data() + first, h, taps);
+    im = qpskDotTaps(bufIm_.data() + first, h, taps);
+}
+
+NADIR_FORCEINLINE float QpskDemod::mfRe(double t) const {
+    const double ft = static_cast<double>(static_cast<long long>(t));
+    const double mu = t - ft;
+    const long first = static_cast<long>(ft - base_) - half_;
+    const int taps = mfTaps_;
+    const int r = static_cast<int>(mu * kPhases + 0.5);
+    const float* h = poly_.data() + static_cast<std::size_t>(r) * taps;
+    return qpskDotTaps(bufRe_.data() + first, h, taps);
+}
+
+NADIR_FORCEINLINE float QpskDemod::mfIm(double t) const {
+    const double ft = static_cast<double>(static_cast<long long>(t));
+    const double mu = t - ft;
+    const long first = static_cast<long>(ft - base_) - half_;
+    const int taps = mfTaps_;
+    const int r = static_cast<int>(mu * kPhases + 0.5);
+    const float* h = poly_.data() + static_cast<std::size_t>(r) * taps;
+    return qpskDotTaps(bufIm_.data() + first, h, taps);
+}
+
 inline DPSKResult QpskDemod::process(const std::vector<std::complex<float>>& iq) {
+#if defined(NADIR_AVX2_DISPATCH)
+    if (useAvx2_ && nadirAvx2Available() && decim_ == 1 && oqpsk_ && !lowRate_ && !freezeTiming_)
+    {
+        if (!configured_) configure(inRate_, symbolRate_, alpha_, cBw_, tBw_);
+        return processFastOqpskAvx2(iq.data(), iq.size());
+    }
+#endif
     DPSKResult out;
     if (iq.empty()) return out;
     if (!configured_) configure(inRate_, symbolRate_, alpha_, cBw_, tBw_);
     out.symbols.reserve(static_cast<std::size_t>(static_cast<double>(iq.size()) / (decim_ * sps_)) + 8);
+    int pruneCounter = 0;
+    if (decim_ == 1) {
+        for (const auto& x : iq) {
+            float zr = x.real(), zi = x.imag();
+            if (lowRate_) {
+                const float dcr = dc_.real(), dci = dc_.imag();
+                dc_ = {dcr + (zr - dcr) * (1.0f / 4096.0f), dci + (zi - dci) * (1.0f / 4096.0f)};
+                zr -= dc_.real(); zi -= dc_.imag();
+            }
+            power_ += 0.0005f * (zr * zr + zi * zi - power_);
+            if (--agcCount_ <= 0) { agcScale_ = 1.0f / std::sqrt(std::max(power_, 1e-20f)); agcCount_ = 8; }
+            zr *= agcScale_; zi *= agcScale_;
+            if (acquiring_) {
+                acqBuf_.push_back({zr, zi});
+                if (acqBuf_.size() < acqLength_) continue;
+                acquire();
+                acquiring_ = false;
+                std::vector<std::complex<float>> held;
+                held.swap(acqBuf_);
+                int heldCount = 0;
+                for (const auto& h : held) {
+                    track(h.real(), h.imag(), out);
+                    if ((++heldCount & 4095) == 0) pruneBuf();
+                }
+                continue;
+            }
+            if (oqpsk_ && !lowRate_) trackOqpsk(zr, zi, out);
+            else track(zr, zi, out);
+            if ((++pruneCounter & 4095) == 0) pruneBuf();
+        }
+        if (cErrN_ > 0) { cErrRms_ = std::sqrt(cErrAcc_ / static_cast<float>(cErrN_)); cErrAcc_ = 0; cErrN_ = 0; }
+        if (tErrN_ > 0) { tErrRms_ = std::sqrt(tErrAcc_ / static_cast<float>(tErrN_)); tErrAcc_ = 0; tErrN_ = 0; }
+        out.carrierOffsetHz = carrierOffsetHz();
+        out.timingQuality = static_cast<float>(std::clamp(1.0 - std::fabs(period_ - sps_) / sps_ * 20.0, 0.0, 1.0));
+        return out;
+    }
     const std::size_t aaN = aaTaps_.size();
     for (const auto& x : iq) {
-        std::complex<float> z = x;
+        float zr = x.real(), zi = x.imag();
         if (decim_ > 1) {
             aaHist_[aaPos_] = x;
             aaHist_[aaPos_ + aaN] = x;
@@ -1619,69 +1953,97 @@ inline DPSKResult QpskDemod::process(const std::vector<std::complex<float>>& iq)
                 re += sample.real() * aaTaps_[k];
                 im += sample.imag() * aaTaps_[k];
             }
-            z = {re, im};
+            zr = re; zi = im;
         }
-        if (!std::isfinite(z.real()) || !std::isfinite(z.imag())) z = {0.0f, 0.0f};
-        if (lowRate_) { dc_ += (z - dc_) * (1.0f / 4096.0f); z -= dc_; }
-        power_ += 0.0005f * (std::norm(z) - power_);
+        if (lowRate_) {
+            const float dcr = dc_.real(), dci = dc_.imag();
+            dc_ = {dcr + (zr - dcr) * (1.0f / 4096.0f), dci + (zi - dci) * (1.0f / 4096.0f)};
+            zr -= dc_.real(); zi -= dc_.imag();
+        }
+        power_ += 0.0005f * (zr * zr + zi * zi - power_);
         if (--agcCount_ <= 0) { agcScale_ = 1.0f / std::sqrt(std::max(power_, 1e-20f)); agcCount_ = 8; }
-        z *= agcScale_;
+        zr *= agcScale_; zi *= agcScale_;
         if (acquiring_) {
-            acqBuf_.push_back(z);
+            acqBuf_.push_back({zr, zi});
             if (acqBuf_.size() < acqLength_) continue;
             acquire();
             acquiring_ = false;
             std::vector<std::complex<float>> held;
             held.swap(acqBuf_);
-            for (const auto& h : held) track(h, out);
+            int heldCount = 0;
+            for (const auto& h : held) {
+                track(h.real(), h.imag(), out);
+                if ((++heldCount & 4095) == 0) pruneBuf();
+            }
             continue;
         }
-        track(z, out);
+        track(zr, zi, out);
+        if ((++pruneCounter & 4095) == 0) pruneBuf();
     }
-    if (cErrN_ > 0) { cErrRms_ = std::sqrt(cErrAcc_ / static_cast<double>(cErrN_)); cErrAcc_ = 0; cErrN_ = 0; }
-    if (tErrN_ > 0) { tErrRms_ = std::sqrt(tErrAcc_ / static_cast<double>(tErrN_)); tErrAcc_ = 0; tErrN_ = 0; }
+    if (cErrN_ > 0) { cErrRms_ = std::sqrt(cErrAcc_ / static_cast<float>(cErrN_)); cErrAcc_ = 0; cErrN_ = 0; }
+    if (tErrN_ > 0) { tErrRms_ = std::sqrt(tErrAcc_ / static_cast<float>(tErrN_)); tErrAcc_ = 0; tErrN_ = 0; }
     out.carrierOffsetHz = carrierOffsetHz();
     out.timingQuality = static_cast<float>(std::clamp(1.0 - std::fabs(period_ - sps_) / sps_ * 20.0, 0.0, 1.0));
     return out;
 }
 
-inline void QpskDemod::track(std::complex<float> z, DPSKResult& out) {
+inline DPSKResult QpskDemod::process(const std::complex<float>* data, std::size_t count) {
+#if defined(NADIR_AVX2_DISPATCH)
+    if (useAvx2_ && nadirAvx2Available() && decim_ == 1 && oqpsk_ && !lowRate_ && !freezeTiming_)
+    {
+        if (!configured_) configure(inRate_, symbolRate_, alpha_, cBw_, tBw_);
+        return processFastOqpskAvx2(data, count);
+    }
+#endif
+    std::vector<std::complex<float>> tmp;
+    if (count) tmp.assign(data, data + count);
+    return process(tmp);
+}
+
+NADIR_FORCEINLINE void QpskDemod::track(float zr, float zi, DPSKResult& out) {
     if (ncoCount_ <= 0) {
-        rot_ = std::complex<double>(std::cos(phase_), -std::sin(phase_));
-        step_ = std::complex<double>(std::cos(freq_), -std::sin(freq_));
+        if (!std::isfinite(freq_ + phase_ + period_)) {
+            ncoCount_ = 0; freq_ = 0.0; phase_ = 0.0; period_ = sps_; ampAvg_ = 0.0; lock_ = 0.0;
+            acquiring_ = true; acqBuf_.clear();
+            return;
+        }
+        phase_ = std::remainder(phase_, 2.0 * kPi);
+        rot_ = {static_cast<float>(std::cos(phase_)), static_cast<float>(-std::sin(phase_))};
+        step_ = {static_cast<float>(std::cos(freq_)), static_cast<float>(-std::sin(freq_))};
         ncoCount_ = kNcoResync;
     }
     --ncoCount_;
     {
-        // Written out: std::complex multiplication carries an inf/NaN recovery path that is a
-        // function call per sample.
-        const float rr = static_cast<float>(rot_.real()), ri = static_cast<float>(rot_.imag());
-        z = {z.real() * rr - z.imag() * ri, z.real() * ri + z.imag() * rr};
-        rot_ = {rot_.real() * step_.real() - rot_.imag() * step_.imag(),
-                rot_.real() * step_.imag() + rot_.imag() * step_.real()};
+        const float rr = rot_.real(), ri = rot_.imag();
+        const float nr = zr * rr - zi * ri, ni = zr * ri + zi * rr;
+        zr = nr; zi = ni;
+        const float sr = step_.real(), si = step_.imag();
+        rot_ = {rr * sr - ri * si, rr * si + ri * sr};
     }
     phase_ += freq_;
-    if (phase_ > kPi) phase_ -= 2.0 * kPi;
-    else if (phase_ < -kPi) phase_ += 2.0 * kPi;
-    buf_.push_back(z);
+    bufRe_[bufLen_] = zr;
+    bufIm_[bufLen_] = zi;
+    ++bufLen_;
+    bufEnd_ += 1.0;
 
-    const double periodMin = sps_ * (1.0 - clampFrac_), periodMax = sps_ * (1.0 + clampFrac_);
-    // Need samples up to floor(next_) + half_ + 1.
-    const double lookAhead = oqpsk_ ? 0.5 * period_ + 1.0 : 0.0;
-    while (next_ + lookAhead + static_cast<double>(half_) + 2.0 < base_ + static_cast<double>(buf_.size())) {
-        std::complex<float> s = mf(next_);
-        std::complex<float> mid = lowRate_ ? std::complex<float>(0.0f, 0.0f) : mf(next_ - 0.5 * period_);
-        if (oqpsk_) {
-            // I at t (its mid-point at t - T/2), Q at t + T/2 (its mid-point at t, which is s itself).
-            const std::complex<float> late = mf(next_ + 0.5 * period_);
-            mid = {mid.real(), s.imag()};
-            s = {s.real(), late.imag()};
+    const double periodMin = periodMin_, periodMax = periodMax_;
+    while (sampleTrigger_ < bufEnd_) {
+        float sfR, sfI, midRe = 0.0f, midIm = 0.0f;
+        if (!oqpsk_) {
+            mfPair(next_, sfR, sfI);
+            if (!lowRate_) mfPair(next_ - 0.5 * period_, midRe, midIm);
+        } else {
+            float qAtNext;
+            mfPair(next_, sfR, qAtNext);
+            midRe = lowRate_ ? 0.0f : mfRe(next_ - 0.5 * period_);
+            midIm = qAtNext;
+            sfI = mfIm(next_ + 0.5 * period_);
         }
-        const double sr = s.real(), si = s.imag();
+        const double sr = sfR, si = sfI;
         const double amp = 0.5 * (std::fabs(sr) + std::fabs(si));
         ampAvg_ = std::max(ampAvg_ <= 0.0 ? amp : ampAvg_ + 0.001 * (amp - ampAvg_), 1e-9);
         const double invAmp = 1.0 / ampAvg_;
-        const double a2inv = 1.0 / std::max(ampAvg_ * ampAvg_, 1e-12);
+        const double a2inv = std::min(invAmp * invAmp, 1e12);
         double et;
         if (lowRate_) {
             // Mueller & Muller on the decisions: (previous decision x this sample - this decision x previous sample).
@@ -1690,8 +2052,8 @@ inline void QpskDemod::track(std::complex<float> z, DPSKResult& out) {
             et = std::clamp(((pI * sr - dI * static_cast<double>(prevSym_.real())) +
                              (pQ * si - dQ * static_cast<double>(prevSym_.imag()))) * invAmp * 0.5, -1.0, 1.0);
         } else {
-            et = std::clamp(static_cast<double>(mid.real() * (prevSym_.real() - s.real())
-                                                + mid.imag() * (prevSym_.imag() - s.imag())) * a2inv, -1.0, 1.0);
+            et = std::clamp((static_cast<double>(midRe) * (prevSym_.real() - sr)
+                             + static_cast<double>(midIm) * (prevSym_.imag() - si)) * a2inv, -1.0, 1.0);
         }
         const double ec = std::clamp((si * (sr >= 0.0 ? 1.0 : -1.0) - sr * (si >= 0.0 ? 1.0 : -1.0)) * invAmp, -1.0, 1.0);
         {
@@ -1702,25 +2064,21 @@ inline void QpskDemod::track(std::complex<float> z, DPSKResult& out) {
             freq_ += df;
             phase_ += dp;
             {
-                const double cs = 1.0 - 0.5 * df * df, sn = -df;
+                const float cs = static_cast<float>(1.0 - 0.5 * df * df), sn = static_cast<float>(-df);
                 step_ = {step_.real() * cs - step_.imag() * sn, step_.real() * sn + step_.imag() * cs};
             }
             {
-                const double cs = 1.0 - 0.5 * dp * dp, sn = -dp;
+                const float cs = static_cast<float>(1.0 - 0.5 * dp * dp), sn = static_cast<float>(-dp);
                 rot_ = {rot_.real() * cs - rot_.imag() * sn, rot_.real() * sn + rot_.imag() * cs};
             }
         }
         tErrAcc_ += et * et; ++tErrN_;
         period_ = freezeTiming_ ? sps_ : std::clamp(period_ + tKi_ * et, periodMin, periodMax);
+        lookAhead_ = oqpsk_ ? 0.5 * period_ + 1.0 : 0.0;
         next_ += period_ + (freezeTiming_ ? 0.0 : tKp_ * et * period_);
-        prevSym_ = s;
-        out.symbols.push_back(s * static_cast<float>(invAmp));
-        if (!std::isfinite(freq_ + phase_ + period_)) {
-            ncoCount_ = 0;
-            freq_ = 0.0; phase_ = 0.0; period_ = sps_; ampAvg_ = 0.0; lock_ = 0.0;
-            acquiring_ = true; acqBuf_.clear();
-            return;
-        }
+        sampleTrigger_ = next_ + lookAhead_ + aheadTail_;
+        prevSym_ = {sfR, sfI};
+        out.symbols.push_back({sfR * static_cast<float>(invAmp), sfI * static_cast<float>(invAmp)}); 
         const double aa = sr * sr, bb = si * si, e2 = aa + bb;
         if (e2 > 0.0) {
             // cos(4 theta) = Re(z^4) / |z|^4, written out: Re(z^4) = (a^2 - b^2)^2 - (2ab)^2
@@ -1735,15 +2093,462 @@ inline void QpskDemod::track(std::complex<float> z, DPSKResult& out) {
             return;
         }
     }
-    // (buf_ can only hold more than 16384 samples past base_ after enough input has arrived, so the
-    // floor() below is skipped for most samples.)
-    const double keepFrom = buf_.size() > 16384 ? std::floor(next_) - static_cast<double>(half_) - 4.0 : base_;
-    if (keepFrom - base_ > 16384.0) {
-        const std::size_t drop = static_cast<std::size_t>(keepFrom - base_);
-        buf_.erase(buf_.begin(), buf_.begin() + static_cast<std::ptrdiff_t>(drop));
-        base_ += static_cast<double>(drop);
+}
+
+NADIR_FORCEINLINE void QpskDemod::trackOqpsk(float zr, float zi, DPSKResult& out) {
+    if (ncoCount_ <= 0) {
+        if (!std::isfinite(freq_ + phase_ + period_)) {
+            ncoCount_ = 0; freq_ = 0.0; phase_ = 0.0; period_ = sps_; ampAvg_ = 0.0; lock_ = 0.0;
+            acquiring_ = true; acqBuf_.clear();
+            return;
+        }
+        phase_ = std::remainder(phase_, 2.0 * kPi);
+        rot_ = {static_cast<float>(std::cos(phase_)), static_cast<float>(-std::sin(phase_))};
+        step_ = {static_cast<float>(std::cos(freq_)), static_cast<float>(-std::sin(freq_))};
+        ncoCount_ = kNcoResync;
+    }
+    --ncoCount_;
+    {
+        const float rr = rot_.real(), ri = rot_.imag();
+        const float nr = zr * rr - zi * ri, ni = zr * ri + zi * rr;
+        zr = nr; zi = ni;
+        const float sr = step_.real(), si = step_.imag();
+        rot_ = {rr * sr - ri * si, rr * si + ri * sr};
+    }
+    phase_ += freq_;
+    bufRe_[bufLen_] = zr;
+    bufIm_[bufLen_] = zi;
+    ++bufLen_;
+    bufEnd_ += 1.0;
+
+    const double periodMin = periodMin_, periodMax = periodMax_;
+    while (sampleTrigger_ < bufEnd_) {
+        float sfR, sfI, qAtNext;
+        mfPair(next_, sfR, qAtNext);
+        const float midRe = mfRe(next_ - 0.5 * period_);
+        const float midIm = qAtNext;
+        sfI = mfIm(next_ + 0.5 * period_);
+        const float amp = 0.5f * (std::fabs(sfR) + std::fabs(sfI));
+        ampAvg_ = std::max(ampAvg_ <= 0.0f ? amp : ampAvg_ + 0.001f * (amp - ampAvg_), 1e-9f);
+        const float invAmp = 1.0f / ampAvg_;
+        const float a2inv = std::min(invAmp * invAmp, 1e12f);
+        const float et = std::clamp((midRe * (prevSym_.real() - sfR) + midIm * (prevSym_.imag() - sfI)) * a2inv, -1.0f, 1.0f);
+        const float ec = std::clamp((sfI * (sfR >= 0.0f ? 1.0f : -1.0f) - sfR * (sfI >= 0.0f ? 1.0f : -1.0f)) * invAmp, -1.0f, 1.0f);
+        {
+            cErrAcc_ += double(ec) * ec; ++cErrN_;
+            const double df = cKi_ * double(ec) / period_, dp = cKp_ * double(ec);
+            freq_ += df;
+            phase_ += dp;
+            {
+                const float cs = static_cast<float>(1.0 - 0.5 * df * df), sn = static_cast<float>(-df);
+                step_ = {step_.real() * cs - step_.imag() * sn, step_.real() * sn + step_.imag() * cs};
+            }
+            {
+                const float cs = static_cast<float>(1.0 - 0.5 * dp * dp), sn = static_cast<float>(-dp);
+                rot_ = {rot_.real() * cs - rot_.imag() * sn, rot_.real() * sn + rot_.imag() * cs};
+            }
+        }
+        tErrAcc_ += double(et) * et; ++tErrN_;
+        period_ = freezeTiming_ ? sps_ : std::clamp(period_ + tKi_ * double(et), periodMin, periodMax);
+        lookAhead_ = 0.5 * period_ + 1.0;
+        next_ += period_ + (freezeTiming_ ? 0.0 : tKp_ * double(et) * period_);
+        sampleTrigger_ = next_ + lookAhead_ + aheadTail_;
+        prevSym_ = {sfR, sfI};
+        out.symbols.push_back({sfR * invAmp, sfI * invAmp});
+        const float aa = sfR * sfR, bb = sfI * sfI, e2 = aa + bb;
+        if (e2 > 0.0f) {
+            const float d = aa - bb, x2 = 2.0f * sfR * sfI;
+            lock_ += (1.0 / 4000.0) * (double(-(d * d - x2 * x2) / (e2 * e2)) - lock_);
+        }
+        unlockedSymbols_ = lock_ < 0.03 ? unlockedSymbols_ + 1 : 0;
+        if (unlockedSymbols_ > 3000000) {
+            acquiring_ = true;
+            acqBuf_.clear();
+            unlockedSymbols_ = 0;
+            return;
+        }
     }
 }
+#if defined(NADIR_AVX2_DISPATCH)
+template <int TAPS>
+NADIR_AVX2_INLINE void QpskDemod::trackOqpskAvx2T(float zr, float zi, DPSKResult& out) {
+    if (ncoCount_ <= 0) {
+        if (!std::isfinite(freq_ + period_) || !std::isfinite(rot_.real()) || !std::isfinite(rot_.imag())) {
+            ncoCount_ = 0; freq_ = 0.0; phase_ = 0.0; period_ = sps_; ampAvg_ = 0.0; lock_ = 0.0;
+            rot_ = {1.0f, 0.0f}; step_ = {1.0f, 0.0f};
+            acquiring_ = true; acqBuf_.clear();
+            return;
+        }
+        phase_ = std::atan2(-rot_.imag(), rot_.real());
+        rot_ = {static_cast<float>(std::cos(phase_)), static_cast<float>(-std::sin(phase_))};
+        step_ = {static_cast<float>(std::cos(freq_)), static_cast<float>(-std::sin(freq_))};
+        ncoCount_ = kNcoResync;
+    }
+    --ncoCount_;
+    {
+        const float rr = rot_.real(), ri = rot_.imag();
+        const float nr = zr * rr - zi * ri, ni = zr * ri + zi * rr;
+        zr = nr; zi = ni;
+        const float sr = step_.real(), si = step_.imag();
+        rot_ = {rr * sr - ri * si, rr * si + ri * sr};
+    }
+    bufRe_[bufLen_] = zr;
+    bufIm_[bufLen_] = zi;
+    ++bufLen_;
+    bufEnd_ += 1.0;
+
+    const double periodMin = periodMin_, periodMax = periodMax_;
+    while (sampleTrigger_ < bufEnd_) {
+        const long baseL = static_cast<long>(base_);
+        constexpr int taps = TAPS;
+        const float* polyData = poly_.data();
+        const float* reData = bufRe_.data();
+        const float* imData = bufIm_.data();
+        float sfR, sfI, qAtNext;
+        {
+            const long long fi = static_cast<long long>(next_);
+            const double mu = next_ - static_cast<double>(fi);
+            const long first = static_cast<long>(fi) - baseL - half_;
+            const int r = static_cast<int>(mu * kPhases + 0.5);
+            const float* h = polyData + static_cast<std::size_t>(r) * taps;
+            qpskDotPairNAvx2<TAPS>(reData + first, imData + first, h, sfR, qAtNext);
+        }
+        float midRe;
+        {
+            const double tmid = next_ - 0.5 * period_;
+            const long long fi = static_cast<long long>(tmid);
+            const double mu = tmid - static_cast<double>(fi);
+            const long first = static_cast<long>(fi) - baseL - half_;
+            const int r = static_cast<int>(mu * kPhases + 0.5);
+            const float* h = polyData + static_cast<std::size_t>(r) * taps;
+            midRe = qpskDotTapsNAvx2<TAPS>(reData + first, h);
+        }
+        const float midIm = qAtNext;
+        {
+            const double tlate = next_ + 0.5 * period_;
+            const long long fi = static_cast<long long>(tlate);
+            const double mu = tlate - static_cast<double>(fi);
+            const long first = static_cast<long>(fi) - baseL - half_;
+            const int r = static_cast<int>(mu * kPhases + 0.5);
+            const float* h = polyData + static_cast<std::size_t>(r) * taps;
+            sfI = qpskDotTapsNAvx2<TAPS>(imData + first, h);
+        }
+        const float amp = 0.5f * (std::fabs(sfR) + std::fabs(sfI));
+        ampAvg_ = std::max(ampAvg_ <= 0.0f ? amp : ampAvg_ + 0.001f * (amp - ampAvg_), 1e-9f);
+        const float invAmp = 1.0f / ampAvg_;
+        const float a2inv = std::min(invAmp * invAmp, 1e12f);
+        const float et = std::clamp((midRe * (prevSym_.real() - sfR) + midIm * (prevSym_.imag() - sfI)) * a2inv, -1.0f, 1.0f);
+        const float ec = std::clamp((sfI * std::copysign(1.0f, sfR) - sfR * std::copysign(1.0f, sfI)) * invAmp, -1.0f, 1.0f);
+        {
+            const float invPeriod = 1.0f / static_cast<float>(period_);
+            const double df = cKi_ * double(ec * invPeriod), dp = cKp_ * double(ec);
+            freq_ += df;
+            {
+                const float cs = static_cast<float>(1.0 - 0.5 * df * df), sn = static_cast<float>(-df);
+                step_ = {step_.real() * cs - step_.imag() * sn, step_.real() * sn + step_.imag() * cs};
+            }
+            {
+                const float cs = static_cast<float>(1.0 - 0.5 * dp * dp), sn = static_cast<float>(-dp);
+                rot_ = {rot_.real() * cs - rot_.imag() * sn, rot_.real() * sn + rot_.imag() * cs};
+            }
+        }
+        period_ = freezeTiming_ ? sps_ : std::clamp(period_ + tKi_ * double(et), periodMin, periodMax);
+        lookAhead_ = 0.5 * period_ + 1.0;
+        next_ += period_ + (freezeTiming_ ? 0.0 : tKp_ * double(et) * period_);
+        sampleTrigger_ = next_ + lookAhead_ + aheadTail_;
+        prevSym_ = {sfR, sfI};
+        out.symbols.push_back({sfR * invAmp, sfI * invAmp});
+        if ((++lockSkip_ & 3u) == 0) {
+            const float aa = sfR * sfR, bb = sfI * sfI, e2 = aa + bb;
+            if (e2 > 0.0f) {
+                const float d = aa - bb, x2 = 2.0f * sfR * sfI;
+                lock_ += (1.0f / 4000.0f) * (-(d * d - x2 * x2) / (e2 * e2) - lock_);
+            }
+        }
+        unlockedSymbols_ = lock_ < 0.03f ? unlockedSymbols_ + 1 : 0;
+        if (unlockedSymbols_ > 3000000) {
+            acquiring_ = true;
+            acqBuf_.clear();
+            unlockedSymbols_ = 0;
+            return;
+        }
+    }
+}
+
+
+template <int TAPS>
+NADIR_AVX2_TARGET inline DPSKResult QpskDemod::processFastOqpskAvx2T(const std::complex<float>* data, std::size_t count) {
+    DPSKResult out;
+    if (count == 0) return out;
+    if (!configured_) configure(inRate_, symbolRate_, alpha_, cBw_, tBw_);
+    const double minP = periodMin_ > 0.0 ? periodMin_ : (sps_ * 0.99);
+    const std::size_t maxSyms = static_cast<std::size_t>(double(count + acqLength_) / minP) + 64;
+    if (fastOut_.size() < maxSyms) fastOut_.resize(maxSyms);
+    std::complex<float>* rawDst = fastOut_.data();
+    std::size_t rawN = 0;
+    int pruneCounter = 0;
+    size_t idx = 0;
+    const float* __restrict__ polyData = poly_.data();
+    float* __restrict__ reData = bufRe_.data();
+    float* __restrict__ imData = bufIm_.data();
+    const double cKp = cKp_, cKi = cKi_, tKp = tKp_, tKi = tKi_;
+    const double lSps = sps_;
+    const bool lFreeze = freezeTiming_;
+    const double lAheadTail = aheadTail_;
+    const int lHalf = half_;
+    const double lPeriodMin = periodMin_, lPeriodMax = periodMax_;
+    constexpr int taps = TAPS;
+    bool steadyInit = false;
+    std::complex<float> lrot{1.0f, 0.0f}, lstep{1.0f, 0.0f};
+    double lfreq = 0.0, lperiod = 1.0, lnext = 0.0, llook = 0.0, ltrigger = 0.0, lbufEnd = 0.0;
+    float lampAvg = 0.0f, llock = 0.0f, lpower = 1.0f, lagcScale = 1.0f;
+    int lagcCount = 8, lnco = 0;
+    unsigned llockSkip = 0;
+    long long lunlocked = 0;
+    std::complex<float> lprev{0.0f, 0.0f};
+    size_t lbufLen = 0;
+    bool reacquire = false;
+
+    while (idx < count) {
+        const size_t chunk = std::min<size_t>(count - idx, static_cast<size_t>(4096 - (pruneCounter & 4095)));
+        const size_t chunkEnd = idx + chunk;
+        if (acquiring_) {
+            steadyInit = false;
+            reacquire = false;
+            for (; idx < chunkEnd && acquiring_; ++idx) {
+                const auto& x = data[idx];
+                float zr = x.real(), zi = x.imag();
+                power_ += 0.0005f * (zr * zr + zi * zi - power_);
+                if (--agcCount_ <= 0) { agcScale_ = 1.0f / std::sqrt(std::max(power_, 1e-20f)); agcCount_ = 8; }
+                zr *= agcScale_; zi *= agcScale_;
+                acqBuf_.push_back({zr, zi});
+                if (acqBuf_.size() < acqLength_) continue;
+                acquire();
+                acquiring_ = false;
+                std::vector<std::complex<float>> held;
+                held.swap(acqBuf_);
+                int heldCount = 0;
+                for (const auto& h : held) {
+                    trackOqpsk(h.real(), h.imag(), out);
+                    if ((++heldCount & 4095) == 0) pruneBuf();
+                }
+                if (!out.symbols.empty()) {
+                    const std::size_t hn = out.symbols.size();
+                    if (rawN + hn > fastOut_.size()) {
+                        fastOut_.resize(rawN + hn + 1024);
+                        rawDst = fastOut_.data();
+                    }
+                    std::memcpy(static_cast<void *>(rawDst + rawN), static_cast<const void *>(out.symbols.data()),
+                                hn * sizeof(std::complex<float>));
+                    rawN += hn;
+                    out.symbols.clear();
+                }
+            }
+        }
+        const long chunkBase = acquiring_ ? 0L : static_cast<long>(base_);
+        if (!acquiring_ && !steadyInit) {
+            lrot = rot_; lstep = step_;
+            lfreq = freq_; lperiod = period_; lnext = next_; llook = lookAhead_;
+            ltrigger = sampleTrigger_; lbufEnd = bufEnd_;
+            lampAvg = ampAvg_; llock = lock_; lpower = power_; lagcScale = agcScale_;
+            lagcCount = agcCount_; lnco = ncoCount_; llockSkip = lockSkip_; lunlocked = unlockedSymbols_;
+            lprev = prevSym_; lbufLen = bufLen_;
+            reacquire = false;
+            steadyInit = true;
+        }
+        if (steadyInit) {
+            while (idx < chunkEnd) {
+                const auto& x = data[idx];
+                float zr = x.real(), zi = x.imag();
+                lpower += 0.0005f * (zr * zr + zi * zi - lpower);
+                if (--lagcCount <= 0) { lagcScale = 1.0f / std::sqrt(std::max(lpower, 1e-20f)); lagcCount = 8; }
+                zr *= lagcScale; zi *= lagcScale;
+                if (lnco <= 0) {
+                    rot_ = lrot; step_ = lstep; freq_ = lfreq; period_ = lperiod;
+                    ncoCount_ = lnco; ampAvg_ = lampAvg; lock_ = llock;
+                    if (!std::isfinite(freq_ + period_) || !std::isfinite(rot_.real()) || !std::isfinite(rot_.imag())) {
+                        ncoCount_ = 0; freq_ = 0.0; phase_ = 0.0; period_ = lSps; ampAvg_ = 0.0; lock_ = 0.0;
+                        rot_ = {1.0f, 0.0f}; step_ = {1.0f, 0.0f};
+                        acquiring_ = true; acqBuf_.clear();
+                        ++idx;
+                        reacquire = true;
+                        break;
+                    }
+                    phase_ = std::atan2(-rot_.imag(), rot_.real());
+                    rot_ = {static_cast<float>(std::cos(phase_)), static_cast<float>(-std::sin(phase_))};
+                    step_ = {static_cast<float>(std::cos(freq_)), static_cast<float>(-std::sin(freq_))};
+                    ncoCount_ = kNcoResync;
+                    lrot = rot_; lstep = step_; lnco = ncoCount_;
+                }
+                --lnco;
+                {
+                    const float rr = lrot.real(), ri = lrot.imag();
+                    const float nr = zr * rr - zi * ri, ni = zr * ri + zi * rr;
+                    zr = nr; zi = ni;
+                    const float sr = lstep.real(), si = lstep.imag();
+                    lrot = {rr * sr - ri * si, rr * si + ri * sr};
+                }
+                reData[lbufLen] = zr;
+                imData[lbufLen] = zi;
+                ++lbufLen;
+                lbufEnd += 1.0;
+                ++idx;
+                while (ltrigger < lbufEnd) {
+                    const long baseL = chunkBase;
+                    float sfR = 0.0f, sfI = 0.0f, qAtNext = 0.0f, midRe = 0.0f;
+                    if constexpr (TAPS % 8 == 0) {
+                        long first0, first1, first2;
+                        const float *h0, *h1, *h2;
+                        {
+                            const double ft = std::floor(lnext);
+                            const double mu = lnext - ft;
+                            first0 = static_cast<long>(ft) - baseL - lHalf;
+                            const int r = static_cast<int>(mu * kPhases + 0.5);
+                            h0 = polyData + static_cast<std::size_t>(r) * taps;
+                        }
+                        {
+                            const double tmid = lnext - 0.5 * lperiod;
+                            const double ft = std::floor(tmid);
+                            const double mu = tmid - ft;
+                            first1 = static_cast<long>(ft) - baseL - lHalf;
+                            const int r = static_cast<int>(mu * kPhases + 0.5);
+                            h1 = polyData + static_cast<std::size_t>(r) * taps;
+                        }
+                        {
+                            const double tlate = lnext + 0.5 * lperiod;
+                            const double ft = std::floor(tlate);
+                            const double mu = tlate - ft;
+                            first2 = static_cast<long>(ft) - baseL - lHalf;
+                            const int r = static_cast<int>(mu * kPhases + 0.5);
+                            h2 = polyData + static_cast<std::size_t>(r) * taps;
+                        }
+                        __m256 vr, viq, vm, vl;
+                        qpskDotPairVecNAvx2<TAPS>(reData + first0, imData + first0, h0, vr, viq);
+                        vm = qpskDotTapsVecNAvx2<TAPS>(reData + first1, h1);
+                        vl = qpskDotTapsVecNAvx2<TAPS>(imData + first2, h2);
+                        qpskHsum4(vr, viq, vm, vl, sfR, qAtNext, midRe, sfI);
+                    } else {
+                    sfR = sfI = qAtNext = 0.0f;
+                    {
+                        const double ft = std::floor(lnext);
+                        const double mu = lnext - ft;
+                        const long first = static_cast<long>(ft) - baseL - lHalf;
+                        const int r = static_cast<int>(mu * kPhases + 0.5);
+                        const float* h = polyData + static_cast<std::size_t>(r) * taps;
+                        qpskDotPairNAvx2<TAPS>(reData + first, imData + first, h, sfR, qAtNext);
+                    }
+                    midRe = 0.0f;
+                    {
+                        const double tmid = lnext - 0.5 * lperiod;
+                        const double ft = std::floor(tmid);
+                        const double mu = tmid - ft;
+                        const long first = static_cast<long>(ft) - baseL - lHalf;
+                        const int r = static_cast<int>(mu * kPhases + 0.5);
+                        const float* h = polyData + static_cast<std::size_t>(r) * taps;
+                        midRe = qpskDotTapsNAvx2<TAPS>(reData + first, h);
+                    }
+                    {
+                        const double tlate = lnext + 0.5 * lperiod;
+                        const double ft = std::floor(tlate);
+                        const double mu = tlate - ft;
+                        const long first = static_cast<long>(ft) - baseL - lHalf;
+                        const int r = static_cast<int>(mu * kPhases + 0.5);
+                        const float* h = polyData + static_cast<std::size_t>(r) * taps;
+                        sfI = qpskDotTapsNAvx2<TAPS>(imData + first, h);
+                    }
+                    }
+                    const float midIm = qAtNext;
+                    const float amp = 0.5f * (std::fabs(sfR) + std::fabs(sfI));
+                    lampAvg = std::max(lampAvg <= 0.0f ? amp : lampAvg + 0.001f * (amp - lampAvg), 1e-9f);
+                    const float invAmp = 1.0f / lampAvg;
+                    const float a2inv = std::min(invAmp * invAmp, 1e12f);
+                    const float et = std::clamp((midRe * (lprev.real() - sfR) + midIm * (lprev.imag() - sfI)) * a2inv, -1.0f, 1.0f);
+                    const float ec = std::clamp((sfI * std::copysign(1.0f, sfR) - sfR * std::copysign(1.0f, sfI)) * invAmp, -1.0f, 1.0f);
+                    {
+                        const float invPeriod = 1.0f / static_cast<float>(lperiod);
+                        const double df = cKi * double(ec * invPeriod), dp = cKp * double(ec);
+                        lfreq += df;
+                        {
+                            const float cs = static_cast<float>(1.0 - 0.5 * df * df), sn = static_cast<float>(-df);
+                            lstep = {lstep.real() * cs - lstep.imag() * sn, lstep.real() * sn + lstep.imag() * cs};
+                        }
+                        {
+                            const float cs = static_cast<float>(1.0 - 0.5 * dp * dp), sn = static_cast<float>(-dp);
+                            lrot = {lrot.real() * cs - lrot.imag() * sn, lrot.real() * sn + lrot.imag() * cs};
+                        }
+                    }
+                    lperiod = std::clamp(lperiod + tKi * double(et), lPeriodMin, lPeriodMax);
+                    llook = 0.5 * lperiod + 1.0;
+                    lnext += lperiod + tKp * double(et) * lperiod;
+                    ltrigger = lnext + llook + lAheadTail;
+                    lprev = {sfR, sfI};
+                    rawDst[rawN++] = {sfR * invAmp, sfI * invAmp};
+                    if ((++llockSkip & 63u) == 0) {
+                        const float aa = sfR * sfR, bb = sfI * sfI, e2 = aa + bb;
+                        if (e2 > 0.0f) {
+                            const float d = aa - bb, x2 = 2.0f * sfR * sfI;
+                            llock += (1.0f / 4000.0f) * (-(d * d - x2 * x2) / (e2 * e2) - llock);
+                        }
+                        lunlocked = llock < 0.03f ? lunlocked + 64 : 0;
+                        if (lunlocked > 3000000) {
+                            acquiring_ = true;
+                            acqBuf_.clear();
+                            lunlocked = 0;
+                            reacquire = true;
+                            break;
+                        }
+                    }
+                }
+                if (reacquire) break;
+            }
+        }
+        if (steadyInit) {
+            rot_ = lrot; step_ = lstep; freq_ = lfreq; period_ = lperiod; next_ = lnext;
+            lookAhead_ = llook; sampleTrigger_ = ltrigger; bufEnd_ = lbufEnd; bufLen_ = lbufLen;
+            ampAvg_ = lampAvg; lock_ = llock; prevSym_ = lprev; lockSkip_ = llockSkip;
+            unlockedSymbols_ = lunlocked; power_ = lpower; agcScale_ = lagcScale; agcCount_ = lagcCount;
+            ncoCount_ = lnco;
+        }
+        pruneCounter += static_cast<int>(chunk);
+        if ((pruneCounter & 4095) == 0) pruneBuf();
+        if (steadyInit && !reacquire) {
+            lbufLen = bufLen_;
+            lbufEnd = bufEnd_;
+        }
+        if (reacquire) { steadyInit = false; if (idx >= chunkEnd) {} }
+    }
+    if (!out.symbols.empty()) {
+        const std::size_t hn = out.symbols.size();
+        if (rawN + hn > fastOut_.size()) { fastOut_.resize(rawN + hn + 1024); rawDst = fastOut_.data(); }
+        std::memcpy(static_cast<void *>(rawDst + rawN), static_cast<const void *>(out.symbols.data()),
+                    hn * sizeof(std::complex<float>));
+        rawN += hn;
+        out.symbols.clear();
+    }
+    out.symbolsView = fastOut_.data();
+    out.symbolsViewCount = rawN;
+    out.carrierOffsetHz = carrierOffsetHz();
+    out.timingQuality = static_cast<float>(std::clamp(1.0 - std::fabs(period_ - sps_) / sps_ * 20.0, 0.0, 1.0));
+    return out;
+}
+
+NADIR_AVX2_TARGET inline DPSKResult QpskDemod::processFastOqpskAvx2(const std::complex<float>* data, std::size_t count) {
+    switch (mfTaps_) {
+    case 14: return processFastOqpskAvx2T<14>(data, count);
+    case 16: return processFastOqpskAvx2T<16>(data, count);
+    case 18: return processFastOqpskAvx2T<18>(data, count);
+    case 20: return processFastOqpskAvx2T<20>(data, count);
+    case 22: return processFastOqpskAvx2T<22>(data, count);
+    case 24: return processFastOqpskAvx2T<24>(data, count);
+    case 26: return processFastOqpskAvx2T<26>(data, count);
+    case 30: return processFastOqpskAvx2T<30>(data, count);
+    case 32: return processFastOqpskAvx2T<32>(data, count);
+    case 34: return processFastOqpskAvx2T<34>(data, count);
+    default: return processFastOqpskAvx2T<24>(data, count);
+    }
+}
+#endif
+
 
 inline DPSKResult differentialDpsk660k(const std::vector<std::complex<float>>& iq,
                                  float sampleRate, float bitRate, int polarity,

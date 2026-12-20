@@ -3,8 +3,67 @@
 #include "imgui/imgui.h"
 #include "logger.h"
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <cstring>
 #include <cmath>
 #include <set>
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+static bool nadirModuleAvx2()
+{
+    static const bool available = []() {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+    }();
+    return available;
+}
+
+__attribute__((target("avx2,fma")))
+static float softScaleQpskAvx2(const std::complex<float> *sym, int count, float scale, int8_t *out)
+{
+    const float *src = reinterpret_cast<const float *>(sym);
+    const int nfloats = count * 2;
+    const __m256 vscale = _mm256_set1_ps(scale);
+    const __m256 vmin = _mm256_set1_ps(-127.0f);
+    const __m256 vmax = _mm256_set1_ps(127.0f);
+    const __m256d vsign = _mm256_set1_pd(-0.0);
+    const __m256d vhalf = _mm256_set1_pd(0.5);
+    __m256 acc = _mm256_setzero_ps();
+    int i = 0;
+    for (; i + 8 <= nfloats; i += 8)
+    {
+        const __m256 v = _mm256_loadu_ps(src + i);
+        acc = _mm256_fmadd_ps(v, v, acc);
+        __m256 x = _mm256_mul_ps(v, vscale);
+        x = _mm256_max_ps(_mm256_min_ps(x, vmax), vmin);
+        __m256d d0 = _mm256_cvtps_pd(_mm256_castps256_ps128(x));
+        __m256d d1 = _mm256_cvtps_pd(_mm256_extractf128_ps(x, 1));
+        d0 = _mm256_add_pd(d0, _mm256_or_pd(_mm256_and_pd(d0, vsign), vhalf));
+        d1 = _mm256_add_pd(d1, _mm256_or_pd(_mm256_and_pd(d1, vsign), vhalf));
+        const __m128i q0 = _mm256_cvttpd_epi32(d0);
+        const __m128i q1 = _mm256_cvttpd_epi32(d1);
+        const __m128i i16 = _mm_packs_epi32(q0, q1);
+        const __m128i i8 = _mm_packs_epi16(i16, i16);
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(out + i), i8);
+    }
+    float s = 0.0f;
+    alignas(32) float lane[8];
+    _mm256_store_ps(lane, acc);
+    for (int k = 0; k < 8; ++k) s += lane[k];
+    for (; i < nfloats; i += 2)
+    {
+        const float re = src[i], im = src[i + 1];
+        s += re * re + im * im;
+        out[i] = static_cast<int8_t>(std::lround(std::clamp(re * scale, -127.0f, 127.0f)));
+        out[i + 1] = static_cast<int8_t>(std::lround(std::clamp(im * scale, -127.0f, 127.0f)));
+    }
+    return s;
+}
+#endif
 
 namespace satdump
 {
@@ -178,6 +237,8 @@ namespace satdump
                         // only search +-80 kHz around the tuned frequency (needed at low SNR).
                         if (is_oqpsk)
                             nadir_qpsk->setAcquisition(8, 80000.0f);
+                        if (is_oqpsk)
+                            nadir_qpsk->setMatchedFilterSymbols(4.0f);
                         const float tbw = d_nadir_timing_bw > 0.0f ? d_nadir_timing_bw : d_loop_bw;
                         nadir_qpsk->configure(fs, rs, d_rrc_alpha, d_loop_bw, tbw);
                     }
@@ -450,6 +511,108 @@ namespace satdump
                 std::vector<complex_t> cbuf;
                 std::vector<std::complex<float>> symbols;
                 const int chunkMax = d_buffer_size;
+                static_assert(sizeof(complex_t) == sizeof(std::complex<float>), "complex_t layout");
+
+                constexpr float k_sym_pow_ema = 0.01f;
+                constexpr float k_sym_pow_eps = 1e-6f;
+                const int maxSym = std::max(1, d_buffer_size);
+                auto processSymbols = [&](const std::complex<float> *symData, int dat_size, float carrierOffsetHz) {
+                    if (dat_size <= 0) return;
+                    for (int base = 0; base < dat_size; base += maxSym)
+                    {
+                        const int count = std::min(maxSym, dat_size - base);
+                        complex_t *symC = reinterpret_cast<complex_t *>(const_cast<std::complex<float> *>(symData + static_cast<std::size_t>(base)));
+                        constellation.pushComplex(symC, count);
+                        snr_update(symC, count);
+                        snr = snr_read();
+                        if (snr > peak_snr) peak_snr = snr;
+                        pushSNRAudioFeedback(count, d_symbolrate);
+                        display_freq = carrierOffsetHz;
+
+                        const auto *sym = symData + static_cast<std::size_t>(base);
+                        if (is_bpsk)
+                        {
+                            float pow_acc = 0.0f;
+                            const float scale = 50.0f / std::max(std::sqrt(d_sym_pow), k_sym_pow_eps);
+                            for (int i = 0; i < count; i++)
+                            {
+                                const float v = sym[i].real();
+                                pow_acc += v * v;
+                                sym_buffer[i] = clamp(v * scale);
+                            }
+                            pow_acc /= (float)count;
+                            d_sym_pow += k_sym_pow_ema * (pow_acc - d_sym_pow);
+                        }
+                        else
+                        {
+                            float pow_acc = 0.0f;
+                            const float scale = 100.0f / std::max(std::sqrt(d_sym_pow), k_sym_pow_eps);
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+                            if (nadirModuleAvx2())
+                                pow_acc = softScaleQpskAvx2(sym, count, scale, sym_buffer);
+                            else
+#endif
+                            {
+                                for (int i = 0; i < count; i++)
+                                {
+                                    const float re = sym[i].real();
+                                    const float im = sym[i].imag();
+                                    pow_acc += re * re + im * im;
+                                    sym_buffer[i * 2] = clamp(re * scale);
+                                    sym_buffer[i * 2 + 1] = clamp(im * scale);
+                                }
+                            }
+                            pow_acc /= (float)count;
+                            d_sym_pow += k_sym_pow_ema * (pow_acc - d_sym_pow);
+                        }
+
+                        if (output_data_type == DATA_FILE)
+                            data_out.write((char *)sym_buffer, is_bpsk ? count : count * 2);
+                        else
+                            output_fifo->write((uint8_t *)sym_buffer, is_bpsk ? count : count * 2);
+                    }
+                };
+
+                struct Job { std::complex<float> *data; int count; float carrierOffsetHz; };
+                std::vector<std::complex<float>> ping[2];
+                std::mutex qMutex;
+                std::condition_variable qCv, doneCv;
+                std::deque<Job> q;
+                bool stopWorker = false;
+                std::size_t doneJobs = 0;
+                std::thread worker([&]() {
+                    for (;;)
+                    {
+                        Job job{nullptr, 0, 0.0f};
+                        {
+                            std::unique_lock<std::mutex> lk(qMutex);
+                            qCv.wait(lk, [&]() { return stopWorker || !q.empty(); });
+                            if (q.empty())
+                            {
+                                if (stopWorker) break;
+                                continue;
+                            }
+                            job = q.front();
+                            q.pop_front();
+                        }
+                        processSymbols(job.data, job.count, job.carrierOffsetHz);
+                        {
+                            std::lock_guard<std::mutex> lk(qMutex);
+                            ++doneJobs;
+                        }
+                        doneCv.notify_all();
+                    }
+                });
+
+                std::size_t submittedJobs = 0;
+                auto waitBuffer = [&]() {
+                    // Reusing slot (n % 2) for job n requires job n-2 to be finished.
+                    if (submittedJobs < 2) return;
+                    const std::size_t prevJob = submittedJobs - 2;
+                    std::unique_lock<std::mutex> lk(qMutex);
+                    doneCv.wait(lk, [&]() { return doneJobs > prevJob; });
+                };
+
                 while (demod_should_run())
                 {
                     const int n = agc->output_stream->read();
@@ -461,87 +624,67 @@ namespace satdump
                     for (int off = 0; off < n; off += chunkMax)
                     {
                         const int m = std::min(chunkMax, n - off);
-                        iq.resize(std::size_t(m));
-                        for (int i = 0; i < m; i++)
-                        {
-                            const complex_t z = agc->output_stream->readBuf[off + i];
-                            iq[std::size_t(i)] = std::complex<float>(z.real, z.imag);
-                        }
                         symbols.clear();
+                        const std::complex<float> *symData = nullptr;
+                        std::size_t symCount = 0;
                         float carrierOffsetHz = 0.0f;
+                        bool asyncJob = false;
                         if (is_bpsk)
                         {
+                            iq.resize(std::size_t(m));
+                            std::memcpy(static_cast<void *>(iq.data()), static_cast<const void *>(agc->output_stream->readBuf + off),
+                                        std::size_t(m) * sizeof(complex_t));
                             auto r = nadir_psk->process(iq);
                             symbols = std::move(r.symbols);
+                            symData = symbols.data();
+                            symCount = symbols.size();
                             carrierOffsetHz = r.carrierOffsetHz;
                         }
                         else
                         {
-                            auto r = nadir_qpsk->process(iq);
-                            symbols = std::move(r.symbols);
+                            const std::complex<float> *rawIn =
+                                reinterpret_cast<const std::complex<float> *>(agc->output_stream->readBuf + off);
+                            auto r = nadir_qpsk->process(rawIn, std::size_t(m));
+                            if (r.symbolsView && r.symbolsViewCount)
+                            {
+                                symData = r.symbolsView;
+                                symCount = r.symbolsViewCount;
+                                asyncJob = true;
+                            }
+                            else
+                            {
+                                symbols = std::move(r.symbols);
+                                symData = symbols.data();
+                                symCount = symbols.size();
+                            }
                             carrierOffsetHz = r.carrierOffsetHz;
                         }
-                        const int dat_size = int(symbols.size());
+                        const int dat_size = int(symCount);
                         if (dat_size <= 0)
                             continue;
 
-                        constexpr float k_sym_pow_ema = 0.01f;
-                        constexpr float k_sym_pow_eps = 1e-6f;
-                        // An acquisition can release a whole acquisition buffer's worth of symbols in one
-                        // call (several times d_buffer_size), so emit in slices that fit sym_buffer.
-                        const int maxSym = std::max(1, d_buffer_size);
-                        for (int base = 0; base < dat_size; base += maxSym)
+                        if (asyncJob)
                         {
-                            const int count = std::min(maxSym, dat_size - base);
-                            cbuf.resize(static_cast<std::size_t>(count));
-                            for (int i = 0; i < count; i++)
-                                cbuf[static_cast<std::size_t>(i)] = complex_t(symbols[static_cast<std::size_t>(base + i)].real(),
-                                                                              symbols[static_cast<std::size_t>(base + i)].imag());
-                            constellation.pushComplex(cbuf.data(), count);
-                            snr_update(cbuf.data(), count);
-                            snr = snr_read();
-                            if (snr > peak_snr)
-                                peak_snr = snr;
-                            pushSNRAudioFeedback(count, d_symbolrate);
-                            display_freq = carrierOffsetHz;
-
-                            if (is_bpsk)
+                            const std::size_t slot = submittedJobs & 1u;
+                            waitBuffer();
+                            ping[slot].assign(symData, symData + symCount);
+                            Job job{ping[slot].data(), dat_size, carrierOffsetHz};
                             {
-                                float pow_acc = 0.0f;
-                                for (int i = 0; i < count; i++)
-                                {
-                                    const float v = symbols[static_cast<std::size_t>(base + i)].real();
-                                    pow_acc += v * v;
-                                }
-                                pow_acc /= (float)count;
-                                const float scale = 50.0f / std::max(std::sqrt(d_sym_pow), k_sym_pow_eps);
-                                d_sym_pow += k_sym_pow_ema * (pow_acc - d_sym_pow);
-                                for (int i = 0; i < count; i++)
-                                    sym_buffer[i] = clamp(symbols[static_cast<std::size_t>(base + i)].real() * scale);
+                                std::lock_guard<std::mutex> lk(qMutex);
+                                q.push_back(job);
                             }
-                            else
+                            qCv.notify_one();
+                            ++submittedJobs;
+                        }
+                        else
+                        {
+                            // Preserve output order for the rare sync path.
+                            if (submittedJobs > 0)
                             {
-                                float pow_acc = 0.0f;
-                                for (int i = 0; i < count; i++)
-                                {
-                                    const float re = symbols[static_cast<std::size_t>(base + i)].real();
-                                    const float im = symbols[static_cast<std::size_t>(base + i)].imag();
-                                    pow_acc += re * re + im * im;
-                                }
-                                pow_acc /= (float)count;
-                                const float scale = 100.0f / std::max(std::sqrt(d_sym_pow), k_sym_pow_eps);
-                                d_sym_pow += k_sym_pow_ema * (pow_acc - d_sym_pow);
-                                for (int i = 0; i < count; i++)
-                                {
-                                    sym_buffer[i * 2] = clamp(symbols[static_cast<std::size_t>(base + i)].real() * scale);
-                                    sym_buffer[i * 2 + 1] = clamp(symbols[static_cast<std::size_t>(base + i)].imag() * scale);
-                                }
+                                std::unique_lock<std::mutex> lk(qMutex);
+                                doneCv.wait(lk, [&]() { return doneJobs >= submittedJobs; });
                             }
-
-                            if (output_data_type == DATA_FILE)
-                                data_out.write((char *)sym_buffer, is_bpsk ? count : count * 2);
-                            else
-                                output_fifo->write((uint8_t *)sym_buffer, is_bpsk ? count : count * 2);
+                            processSymbols(symData, dat_size, carrierOffsetHz);
                         }
                     }
                     agc->output_stream->flush();
@@ -555,6 +698,17 @@ namespace satdump
                                      " Peak SNR: " + std::to_string(peak_snr) + "dB");
                     }
                 }
+
+                {
+                    std::unique_lock<std::mutex> lk(qMutex);
+                    doneCv.wait(lk, [&]() { return doneJobs >= submittedJobs; });
+                }
+                {
+                    std::lock_guard<std::mutex> lk(qMutex);
+                    stopWorker = true;
+                }
+                qCv.notify_all();
+                worker.join();
 
                 logger->info("Demodulation finished");
 

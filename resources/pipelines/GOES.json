@@ -562,5 +562,495 @@
                 "module": "goesr_instruments"
             }
         }
+    },
+    "goes_gvar_nadir": {
+        "name": "GOES GVAR (Nadir engine)",
+        "live": {
+            "pkt_size": 32786,
+            "default": [
+                1,
+                2,
+                3
+            ],
+            "server": [
+                1,
+                2
+            ],
+            "client": [
+                3
+            ]
+        },
+        "frequencies": [
+            [
+                "GVAR",
+                1685700000.0
+            ]
+        ],
+        "samplerate": 6000000.0,
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 2110000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.002,
+                    "max_sps": 3,
+                    "demod_engine": "nadir"
+                }
+            },
+            "gvar": {
+                "module": "goes_gvar_decoder",
+                "parameters": {}
+            },
+            "products": {
+                "module": "goes_gvar_image_decoder"
+            }
+        }
+    },
+    "goes_hrit_nadir": {
+        "name": "GOES-R HRIT (Nadir engine)",
+        "live": {
+            "pkt_size": 10240,
+            "default": [
+                1,
+                2,
+                3
+            ],
+            "server": [
+                1,
+                2
+            ],
+            "client": [
+                3
+            ]
+        },
+        "frequencies": [
+            [
+                "HRIT",
+                1694100000.0
+            ]
+        ],
+        "parameters": {
+            "samplerate": {
+                "value": 6000000.0
+            },
+            "fill_missing": {
+                "type": "bool",
+                "value": false,
+                "name": "Fill Missing Data",
+                "description": "Corrects black lines caused by\ninterference or signal drop-outs"
+            },
+            "parse_dcs": {
+                "type": "bool",
+                "value": false,
+                "name": "Parse DCS",
+                "description": "Process DCS data and save it as json"
+            },
+            "write_lrit": {
+                "type": "bool",
+                "value": false,
+                "name": "Save All LRIT",
+                "description": "Save all unprocessed LRIT files"
+            },
+            "tracked_addresses": {
+                "type": "string",
+                "value": "",
+                "name": "Tracked DCS Addresses",
+                "description": "Only process DCS messages from the specified addresses (comma separated).\n\nExample: DE4CB498, DE4704BE"
+            },
+            "write_emwin_nws": {
+                "type": "bool",
+                "value": true,
+                "name": "Save EMWIN NWS image files",
+                "description": "Whether NWS advisories and weather charts should be saved"
+            },
+            "write_emwin_text": {
+                "type": "bool",
+                "value": false,
+                "name": "Save EMWIN text files",
+                "description": "EMWIN sends down a lot of raw text data including METAR reports, station readings, and written forecasts. These usually use up a lot of space because of their quantity, you can use this setting to toggle saving them."
+            }
+        },
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 927000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.02,
+                    "max_sps": 3,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "ccsds_conv_concat_decoder",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "cadu_size": 8192,
+                    "viterbi_ber_thresold": 0.3,
+                    "viterbi_outsync_after": 20,
+                    "derandomize": true,
+                    "nrzm": true,
+                    "rs_i": 4,
+                    "rs_type": "rs223",
+                    "rs_usecheck": true,
+                    "decoder_engine": "nadir"
+                }
+            },
+            "products": {
+                "module": "goes_lrit_data_decoder",
+                "parameters": {
+                    "max_fill_lines": 50,
+                    "write_images": true,
+                    "write_emwin": true,
+                    "write_messages": true,
+                    "write_dcs": false,
+                    "write_unknown": false
+                }
+            }
+        }
+    },
+    "goes_hrit_tcp_nadir": {
+        "name": "GOES-R HRIT to goestools (Nadir engine)",
+        "live": [
+            1,
+            2,
+            3
+        ],
+        "frequencies": [
+            [
+                "HRIT",
+                1694100000.0
+            ]
+        ],
+        "samplerate": 6000000.0,
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 927000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.02,
+                    "max_sps": 3,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "ccsds_conv_concat_decoder",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "cadu_size": 8192,
+                    "viterbi_ber_thresold": 0.3,
+                    "viterbi_outsync_after": 20,
+                    "derandomize": true,
+                    "nrzm": true,
+                    "rs_i": 4,
+                    "rs_type": "rs223",
+                    "rs_usecheck": true,
+                    "decoder_engine": "nadir"
+                }
+            },
+            "tcp": {
+                "module": "xrit_goesrecv_publisher",
+                "parameters": {
+                    "address": "0.0.0.0",
+                    "nanomsg_port": 5004
+                }
+            }
+        }
+    },
+    "goesr_cda_nadir": {
+        "name": "GOES-R CDA (40k) (Nadir engine)",
+        "live": [
+            1,
+            2
+        ],
+        "frequencies": [
+            [
+                "CDA",
+                1693000000.0
+            ]
+        ],
+        "samplerate": 1000000.0,
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 40000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.02,
+                    "max_sps": 3,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "ccsds_simple_psk_decoder",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "cadu_size": 2048,
+                    "nrzm": true,
+                    "rs_i": 1,
+                    "rs_type": "rs223"
+                }
+            },
+            "products": {}
+        }
+    },
+    "goesr_cda_4k_nadir": {
+        "name": "GOES-R CDA (4k) (Nadir engine)",
+        "live": [
+            1,
+            2
+        ],
+        "frequencies": [
+            [
+                "CDA",
+                1693000000.0
+            ]
+        ],
+        "samplerate": 1000000.0,
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 4000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.02,
+                    "max_sps": 3,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "ccsds_simple_psk_decoder",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "cadu_size": 2048,
+                    "nrzm": true,
+                    "rs_i": 1,
+                    "rs_type": "rs223"
+                }
+            },
+            "products": {}
+        }
+    },
+    "goes_mdl_nadir": {
+        "name": "GOES-N MDL (Nadir engine)",
+        "live": [
+            1,
+            2
+        ],
+        "samplerate": 3000000.0,
+        "frequencies": [
+            [
+                "MDL",
+                1681500000.0
+            ]
+        ],
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "qpsk",
+                    "symbolrate": 200000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.005,
+                    "max_sps": 3,
+                    "demod_engine": "nadir"
+                }
+            },
+            "frm": {
+                "module": "goes_mdl_decoder"
+            },
+            "products": {}
+        }
+    },
+    "goes_lrit_nadir": {
+        "name": "GOES-N LRIT (Nadir engine)",
+        "live": {
+            "pkt_size": 10240,
+            "default": [
+                1,
+                2,
+                3
+            ],
+            "server": [
+                1,
+                2
+            ],
+            "client": [
+                3
+            ]
+        },
+        "frequencies": [
+            [
+                "LRIT",
+                1691000000.0
+            ]
+        ],
+        "samplerate": 6000000.0,
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 293000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.02,
+                    "max_sps": 3,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "ccsds_conv_concat_decoder",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "cadu_size": 8192,
+                    "viterbi_ber_thresold": 0.3,
+                    "viterbi_outsync_after": 20,
+                    "derandomize": true,
+                    "nrzm": false,
+                    "rs_i": 4,
+                    "rs_type": "rs223",
+                    "rs_usecheck": true,
+                    "decoder_engine": "nadir"
+                }
+            },
+            "products": {
+                "module": "goes_lrit_data_decoder",
+                "parameters": {
+                    "max_fill_lines": 50,
+                    "write_images": true,
+                    "write_emwin": true,
+                    "write_messages": true,
+                    "write_dcs": true,
+                    "write_unknown": false
+                }
+            }
+        }
+    },
+    "goesn_sounder_nadir": {
+        "name": "GOES-N Sounder SD (Nadir engine)",
+        "live": [
+            1,
+            2
+        ],
+        "samplerate": 1000000.0,
+        "frequencies": [
+            [
+                "GOES-N Sensor data",
+                1676000000.0
+            ]
+        ],
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 40000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.005,
+                    "demod_engine": "nadir"
+                }
+            },
+            "frm": {
+                "module": "ccsds_simple_psk_decoder",
+                "parameters": {
+                    "ccsds": false,
+                    "constellation": "bpsk",
+                    "cadu_size": 4224,
+                    "nrzm": true,
+                    "derandomize": false,
+                    "rs_i": 0,
+                    "asm": "0x3683a2e6"
+                }
+            },
+            "products": {}
+        }
+    },
+    "goesn_sd_nadir": {
+        "name": "GOES-N Imager SD (Nadir engine)",
+        "live": [
+            1,
+            2
+        ],
+        "frequencies": [
+            [
+                "GOES-N Sensor data",
+                1676000000.0
+            ]
+        ],
+        "parameters": {
+            "samplerate": {
+                "value": 6000000.0
+            }
+        },
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 2621000.0,
+                    "rrc_alpha": 0.6,
+                    "pll_bw": 0.001,
+                    "demod_engine": "nadir"
+                }
+            },
+            "frm": {
+                "module": "goesn_sd_decoder"
+            },
+            "products": {
+                "module": "goes_sd_image_decoder"
+            }
+        }
+    },
+    "goesr_raw_nadir": {
+        "name": "GOES-R Raw Data (Nadir engine)",
+        "samplerate": 20000000.0,
+        "frequencies": [
+            [
+                "GOES Raw Data Link",
+                8220000000.0
+            ]
+        ],
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "oqpsk",
+                    "symbolrate": 60000000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.001,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "ccsds_ldpc_decoder",
+                "parameters": {
+                    "constellation": "oqpsk",
+                    "ldpc_rate": "7/8",
+                    "ldpc_iterations": 10,
+                    "internal_stream": false,
+                    "internal_cadu_size": 0
+                }
+            },
+            "products": {
+                "module": "goesr_instruments"
+            }
+        }
     }
 }

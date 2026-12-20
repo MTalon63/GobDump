@@ -2,6 +2,8 @@
 #include "common/dsp/filter/firdes.h"
 #include "imgui/imgui.h"
 #include "logger.h"
+#include "nadir_pm_demod.h"
+#include <cstring>
 
 namespace satdump
 {
@@ -51,6 +53,8 @@ namespace satdump
 
                 if (parameters.count("subcarrier_offset") > 0)
                     d_subccarier_offset = parameters["subcarrier_offset"].get<uint64_t>();
+                if (parameters.count("demod_engine") > 0)
+                    d_nadir_engine = parameters["demod_engine"].get<std::string>() == "nadir";
 
                 name = "PM Demodulator";
                 MAX_SPS = 10; // Here we do NOT want to resample unless really necessary
@@ -60,6 +64,15 @@ namespace satdump
 
             void PMDemodModule::init()
             {
+                if (d_nadir_engine)
+                {
+                    d_parameters["min_sps"] = 0.5f;
+                    d_parameters["max_sps"] = 200.0f;
+                    BaseDemodModule::initb();
+                    nadir_demod = std::make_unique<nadirstation::polar::MeteorDemod>();
+                    nadir_demod->configure(d_samplerate, d_symbolrate);
+                    return;
+                }
                 BaseDemodModule::initb(!d_resample_after_pll);
 
                 // PLL
@@ -91,6 +104,11 @@ namespace satdump
 
             void PMDemodModule::process()
             {
+                if (d_nadir_engine)
+                {
+                    processNadir();
+                    return;
+                }
                 if (input_data_type == DATA_FILE)
                     filesize = file_source->getFilesize();
                 else
@@ -173,6 +191,81 @@ namespace satdump
                     stop();
             }
 
+            void PMDemodModule::processNadir()
+            {
+                if (input_data_type == DATA_FILE)
+                    filesize = file_source->getFilesize();
+                else
+                    filesize = 0;
+
+                if (output_data_type == DATA_FILE)
+                {
+                    data_out = std::ofstream(d_output_file_hint + ".soft", std::ios::binary);
+                    d_output_file = d_output_file_hint + ".soft";
+                }
+
+                logger->info("PM Demodulator (NadirStation HRPT engine)");
+                logger->info("Using input baseband " + d_input_file);
+                logger->info("Demodulating to " + d_output_file_hint + ".soft");
+                logger->info("Buffer size : %d", d_buffer_size);
+
+                time_t lastTime = 0;
+                BaseDemodModule::start();
+
+                const int chunkMax = d_buffer_size;
+                static_assert(sizeof(complex_t) == sizeof(std::complex<float>), "complex_t layout");
+                while (demod_should_run())
+                {
+                    const int n = agc->output_stream->read();
+                    if (n <= 0)
+                    {
+                        agc->output_stream->flush();
+                        continue;
+                    }
+                    for (int off = 0; off < n; off += chunkMax)
+                    {
+                        const int m = std::min(chunkMax, n - off);
+                        nadir_iq.resize(std::size_t(m));
+                        std::memcpy(static_cast<void *>(nadir_iq.data()), static_cast<const void *>(agc->output_stream->readBuf + off),
+                                    std::size_t(m) * sizeof(complex_t));
+                        nadir_soft.clear();
+                        nadir_demod->process(nadir_iq, nadir_soft, nullptr);
+                        snr = nadir_demod->snrDb();
+                        if (snr > peak_snr)
+                            peak_snr = snr;
+                        display_freq = nadir_demod->carrierOffsetHz();
+
+                        const std::size_t total = nadir_soft.size();
+                        const int maxSym = std::max(1, d_buffer_size);
+                        for (std::size_t base = 0; base < total; base += std::size_t(maxSym))
+                        {
+                            const int count = int(std::min<std::size_t>(std::size_t(maxSym), total - base));
+                            for (int i = 0; i < count; i++)
+                                sym_buffer[i] = clamp(nadir_soft[base + std::size_t(i)] * 100.0f);
+                            if (output_data_type == DATA_FILE)
+                                data_out.write((char *)sym_buffer, count);
+                            else
+                                output_fifo->write((uint8_t *)sym_buffer, count);
+                        }
+                    }
+                    agc->output_stream->flush();
+
+                    if (input_data_type == DATA_FILE)
+                        progress = file_source->getPosition();
+                    if (input_data_type == DATA_FILE && time(NULL) % 10 == 0 && lastTime != time(NULL))
+                    {
+                        lastTime = time(NULL);
+                        logger->info("Progress " + std::to_string(round(((double)progress / (double)filesize) * 1000.0) / 10.0) + "%, SNR : " + std::to_string(snr) + "dB," +
+                                     " Peak SNR: " + std::to_string(peak_snr) + "dB");
+                    }
+                }
+
+                logger->info("Demodulation finished");
+
+                if (input_data_type == DATA_FILE)
+                    stop();
+            }
+
             nlohmann::json PMDemodModule::getModuleStats()
             {
                 nlohmann::json v; // auto v = satdump::pipeline::base::FileStreamToFileStreamModule::getModuleStats();
@@ -187,6 +280,13 @@ namespace satdump
             {
                 // Stop
                 BaseDemodModule::stop();
+
+                if (d_nadir_engine)
+                {
+                    if (output_data_type == DATA_FILE)
+                        data_out.close();
+                    return;
+                }
 
                 pll->stop();
                 pm_psk->stop();

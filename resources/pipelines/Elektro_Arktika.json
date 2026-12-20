@@ -591,5 +591,332 @@
                 }
             }
         }
+    },
+    "elektro_rdas_nadir": {
+        "name": "ELEKTRO-L RDAS (Nadir engine)",
+        "samplerate": 45000000.0,
+        "live": [
+            1,
+            2
+        ],
+        "frequencies": [
+            [
+                "RDAS",
+                7500000000.0
+            ]
+        ],
+        "parameters": {
+            "satellite_number": {
+                "type": "options",
+                "value": "0",
+                "name": "ELEKTRO Satellite",
+                "options": [
+                    "0",
+                    "1",
+                    "2",
+                    "3",
+                    "4",
+                    "5"
+                ],
+                "description": "Select the satellite for further processing"
+            },
+            "recalibrate_aligner": {
+                "type": "bool",
+                "value": false,
+                "name": "Recalibrate RDAS layer aligner",
+                "description": "Redo the MSU-GS layer alignment calibration on this decode (a few seconds). Leave off to reuse the saved calibration in GobDump's configuration directory."
+            },
+            "flip_180": {
+                "type": "bool",
+                "value": false,
+                "name": "Upside down (rotate 180°)",
+                "description": "Rotate the aligned MSU-GS products 180 degrees after layer alignment. Some downlinks arrive upside down; aligning first keeps the pixel-based calibration valid."
+            },
+            "trim_calibration_stripes": {
+                "type": "bool",
+                "value": false,
+                "name": "Trim calibration stripes",
+                "description": "Crop the fixed calibration ramp every scan starts with from the aligned MSU-GS products (per-detector and merged). Off by default; the stripe count is detected per scan and nothing below it is trimmed."
+            },
+            "decode_ir": {
+                "type": "bool",
+                "value": false,
+                "name": "Decode MSU-GS IR channels",
+                "description": "Also decode the MSU-GS IR channels (4-10). Off by default: they are rarely useful and the IR frames only come after the VIS part."
+            },
+            "project_vis2": {
+                "type": "bool",
+                "value": false,
+                "name": "Enable MSU-GS VIS2 projection",
+                "description": "Attach the georeferencing config to the MSU-GS VIS2 product. Off by default: the projection pass on the full 6004x17200 image is slow."
+            },
+            "fill_missing": {
+                "type": "bool",
+                "value": false,
+                "name": "Fill missing MSU-GS lines",
+                "description": "Interpolate lines lost to corrupted counters (like the Meteor-M LRPT gap fill), so the VIS and aligned products do not show black stripes. Cosmetic - the lost line content is not recovered."
+            },
+            "max_fill_lines": {
+                "type": "int",
+                "value": 50,
+                "name": "Max fill gap (lines)",
+                "description": "Longest run of missing lines to interpolate over. Longer gaps (real dropouts) are left alone."
+            },
+            "apply_correction": {
+                "type": "bool",
+                "value": false,
+                "name": "Apply rudimentary correction",
+                "description": "This applies correction on the basis of a sequential order check.\nWhile making imagery more visually presentable at low SNRs, it leads to several issues:\n- Earth might deformed (because of dropped frames)\n- Projections are no longer possible because lines are not in the correct spots"
+            }
+        },
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 30720000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.03,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "ccsds_simple_psk_decoder",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "cadu_size": 8192,
+                    "derandomize": true,
+                    "nrzm": true,
+                    "rs_i": 0,
+                    "asm_acquire_errors": 4,
+                    "asm_good_frames": 3,
+                    "asm_confirm": true
+                }
+            },
+            "products": {
+                "module": "elektro_arktika_msugs",
+                "parameters": {}
+            }
+        }
+    },
+    "arktika_rdas_nadir": {
+        "name": "ARKTIKA-M RDAS (Nadir engine)",
+        "samplerate": 45000000.0,
+        "frequencies": [
+            [
+                "RDAS",
+                7865000000.0
+            ]
+        ],
+        "parameters": {
+            "satellite_number": {
+                "type": "options",
+                "value": "0",
+                "name": "ARKTIKA Satellite",
+                "options": [
+                    "0",
+                    "1",
+                    "2",
+                    "3",
+                    "4"
+                ],
+                "description": "Select the satellite for further processing"
+            },
+            "recalibrate_aligner": {
+                "type": "bool",
+                "value": false,
+                "name": "Recalibrate RDAS layer aligner",
+                "description": "Redo the MSU-GS layer alignment calibration on this decode (a few seconds). Leave off to reuse the saved calibration in GobDump's configuration directory."
+            },
+            "flip_180": {
+                "type": "bool",
+                "value": false,
+                "name": "Upside down (rotate 180°)",
+                "description": "Rotate the aligned MSU-GS products 180 degrees after layer alignment. Some downlinks arrive upside down; aligning first keeps the pixel-based calibration valid."
+            },
+            "trim_calibration_stripes": {
+                "type": "bool",
+                "value": false,
+                "name": "Trim calibration stripes",
+                "description": "Crop the fixed calibration ramp every scan starts with from the aligned MSU-GS products (per-detector and merged). Off by default; the stripe count is detected per scan and nothing below it is trimmed."
+            },
+            "decode_ir": {
+                "type": "bool",
+                "value": false,
+                "name": "Decode MSU-GS IR channels",
+                "description": "Also decode the MSU-GS IR channels (4-10). Off by default: they are rarely useful and the IR frames only come after the VIS part."
+            },
+            "project_vis2": {
+                "type": "bool",
+                "value": false,
+                "name": "Enable MSU-GS VIS2 projection",
+                "description": "Attach the georeferencing config to the MSU-GS VIS2 product. Off by default: the projection pass on the full 6004x17200 image is slow."
+            },
+            "fill_missing": {
+                "type": "bool",
+                "value": false,
+                "name": "Fill missing MSU-GS lines",
+                "description": "Interpolate lines lost to corrupted counters (like the Meteor-M LRPT gap fill), so the VIS and aligned products do not show black stripes. Cosmetic - the lost line content is not recovered."
+            },
+            "max_fill_lines": {
+                "type": "int",
+                "value": 50,
+                "name": "Max fill gap (lines)",
+                "description": "Longest run of missing lines to interpolate over. Longer gaps (real dropouts) are left alone."
+            },
+            "apply_correction": {
+                "type": "bool",
+                "value": false,
+                "name": "Apply rudimentary correction",
+                "description": "This applies correction on the basis of a sequential order check.\nWhile making imagery more visually presentable at low SNRs, it leads to several issues:\n- Earth might deformed (because of dropped frames)\n- Projections are no longer possible because lines are not in the correct spots"
+            }
+        },
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 30720000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.03,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "ccsds_simple_psk_decoder",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "cadu_size": 8192,
+                    "derandomize": true,
+                    "nrzm": true,
+                    "rs_i": 0,
+                    "asm_acquire_errors": 4,
+                    "asm_good_frames": 3,
+                    "asm_confirm": true
+                }
+            },
+            "products": {
+                "module": "elektro_arktika_msugs",
+                "parameters": {
+                    "is_arktika": true
+                }
+            }
+        }
+    },
+    "elektro_lrit_nadir": {
+        "name": "ELEKTRO-L LRIT (Nadir engine)",
+        "live": {
+            "pkt_size": 10240,
+            "default": [
+                1,
+                2,
+                3
+            ],
+            "server": [
+                1,
+                2
+            ],
+            "client": [
+                3
+            ]
+        },
+        "frequencies": [
+            [
+                "xRIT",
+                1691000000.0
+            ]
+        ],
+        "samplerate": 1000000.0,
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "symbolrate": 294000,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.0145,
+                    "max_sps": 3,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "ccsds_conv_concat_decoder",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "cadu_size": 8192,
+                    "viterbi_ber_thresold": 0.3,
+                    "viterbi_outsync_after": 20,
+                    "derandomize": true,
+                    "rs_i": 4,
+                    "rs_type": "rs223",
+                    "rs_usecheck": true,
+                    "decoder_engine": "nadir"
+                }
+            },
+            "products": {
+                "module": "elektro_lrit_data_decoder"
+            }
+        }
+    },
+    "elektro_hrit_nadir": {
+        "name": "ELEKTRO-L HRIT (Nadir engine)",
+        "live": {
+            "pkt_size": 10240,
+            "default": [
+                1,
+                2,
+                3
+            ],
+            "server": [
+                1,
+                2
+            ],
+            "client": [
+                3
+            ]
+        },
+        "frequencies": [
+            [
+                "xRIT",
+                1691000000.0
+            ]
+        ],
+        "samplerate": 6000000.0,
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "oqpsk",
+                    "symbolrate": 1150000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.001,
+                    "max_sps": 3,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "ccsds_conv_concat_decoder",
+                "parameters": {
+                    "constellation": "oqpsk",
+                    "oqpsk_shift": true,
+                    "cadu_size": 8192,
+                    "viterbi_ber_thresold": 0.3,
+                    "viterbi_outsync_after": 20,
+                    "derandomize": true,
+                    "rs_i": 4,
+                    "rs_type": "rs223",
+                    "rs_usecheck": true,
+                    "decoder_engine": "nadir"
+                }
+            },
+            "products": {
+                "module": "elektro_lrit_data_decoder",
+                "parameters": {}
+            }
+        }
     }
 }
