@@ -701,6 +701,10 @@ jobs:
         env:
             CCACHE_DIR: ${{ github.workspace }}/.ccache
             CCACHE_MAXSIZE: 4G
+            # Homebrew dropped Intel bottles in Aug 2026; keep the tap local and pinned below.
+            HOMEBREW_NO_AUTO_UPDATE: "1"
+            HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+            HOMEBREW_NO_INSTALL_FROM_API: "1"
 
         steps:
             - uses: actions/checkout@v4
@@ -709,11 +713,20 @@ jobs:
             - name: Select Xcode version
               run: sudo xcode-select -s '/Applications/Xcode_16.2.app/Contents/Developer'
 
+            - name: Pin Homebrew core before Intel bottles were dropped
+              run: |
+                if ! brew tap | grep -qx 'homebrew/core'; then
+                  brew tap homebrew/core
+                fi
+                core="$(brew --repo homebrew/core)"
+                git -C "$core" fetch --depth=1 origin a266bdb1c14eb67d7d91ec78d3d458467faf377a
+                git -C "$core" checkout --detach FETCH_HEAD
+
             - name: Install brew dependencies
               # These are preinstalled in the GitHub runners, cause needless warnings to appear
               # Add these back if these ever become missing for some reason
               # sqlite3 libtool autoconf libjpeg-turbo libtiff libusb libpng zstd
-              run: brew install ccache ninja dylibbundler automake meson orc libxml2 zlib portaudio boost volk libomp glfw fftw libxml2 portaudio jemalloc armadillo hdf5 protobuf grpc pkg-config cpptrace
+              run: brew install --force-bottle ccache ninja dylibbundler automake meson orc libxml2 zlib portaudio boost volk libomp glfw fftw libxml2 portaudio jemalloc armadillo hdf5 protobuf grpc pkg-config cpptrace
 
             - name: Create Build Environment
               # Some projects don't allow in-source building, so create a separate build directory
