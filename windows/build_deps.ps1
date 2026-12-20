@@ -248,7 +248,7 @@ git clone https://github.com/KhronosGroup/OpenCL-SDK --depth 1 -b v2026.05.29 --
 cd OpenCL-SDK
 mkdir build
 cd build
-cmake $cmake_params .. -DBUILD_SHARED_LIBS=ON
+cmake $cmake_params .. -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DOPENCL_SDK_BUILD_SAMPLES=OFF -DOPENCL_SDK_BUILD_CLINFO=OFF
 ninja install
 cd ../..
 
