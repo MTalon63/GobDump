@@ -1218,20 +1218,20 @@ inline void PskDemod::consume(std::complex<float> z, DPSKResult& out) {
 }
 
 namespace {
+constexpr int kNcoCount = 4096;
 // exp(-j*phase) from an interpolated cosine table (error about 3e-7), for the filter-first path
 inline std::complex<float> ncoConj(double phase) {
-    constexpr int count = 4096;
     static const auto cosine = [] {
-        std::array<float, count + 1> table{};
-        for (int i = 0; i <= count; ++i) table[size_t(i)] = float(std::cos(2.0 * kPi * i / count));
+        std::array<float, kNcoCount + 1> table{};
+        for (int i = 0; i <= kNcoCount; ++i) table[size_t(i)] = float(std::cos(2.0 * kPi * i / kNcoCount));
         return table;
     }();
     const double angle = phase < 0.0 ? phase + 2.0 * kPi : phase;
-    const double index = angle * (count / (2.0 * kPi));
+    const double index = angle * (kNcoCount / (2.0 * kPi));
     const int ii = int(index);
     const float f = float(index - ii);
-    const int i = ii & (count - 1);
-    const int j = (i + count - count / 4) & (count - 1);
+    const int i = ii & (kNcoCount - 1);
+    const int j = (i + kNcoCount - kNcoCount / 4) & (kNcoCount - 1);
     const float c = cosine[size_t(i)] + f * (cosine[size_t(i + 1)] - cosine[size_t(i)]);
     const float sn = cosine[size_t(j)] + f * (cosine[size_t(j + 1)] - cosine[size_t(j)]);
     return {c, -sn};
@@ -1248,17 +1248,16 @@ inline void PskDemod::track(std::complex<float> z, DPSKResult& out) {
     } else {
         // 3. carrier NCO: interpolated cosine table (error about 3e-7), two libm calls a sample otherwise
         {
-            constexpr int count=4096;
             static const auto cosine=[] {
-                std::array<float,count+1> table{};
-                for(int i=0;i<=count;++i)table[i]=float(std::cos(2.0*kPi*i/count));
+                std::array<float,kNcoCount+1> table{};
+                for(int i=0;i<=kNcoCount;++i)table[i]=float(std::cos(2.0*kPi*i/kNcoCount));
                 return table;
             }();
             const double angle=phase_<0.0?phase_+2.0*kPi:phase_;
-            const double index=angle*(count/(2.0*kPi));
+            const double index=angle*(kNcoCount/(2.0*kPi));
             const int ii=int(index);const float f=float(index-ii);   // index >= 0, so truncation is the floor
-            const int i=ii&(count-1);
-            const int j=(i+count-count/4)&(count-1);
+            const int i=ii&(kNcoCount-1);
+            const int j=(i+kNcoCount-kNcoCount/4)&(kNcoCount-1);
             const float c=cosine[i]+f*(cosine[i+1]-cosine[i]);
             const float s=cosine[j]+f*(cosine[j+1]-cosine[j]);
             z*=std::complex<float>(c,-s);
