@@ -68,6 +68,69 @@ namespace satdump
                 uint8_t *ldpc_output_buffer;
                 uint8_t *deframer_buffer;
 
+                // Higher-order (8PSK / 16APSK) front-end.
+                bool d_is_higher_order = false;
+                int d_bits_per_sym = 1;
+                int d_num_phases = 1;
+                int d_current_phase = 0;
+                bool hd_tracking = false;
+                bool hd_syncing = false;
+                bool hd_grid_ok = false; // frame grid confirmed by a good ASM bracket
+                // Frame accounting; the CADU count is quantised to the batch of 16.
+                uint64_t hd_frames_fed = 0;
+                uint64_t hd_frames_dropped = 0;
+                uint64_t hd_frames_weak_fed = 0;
+                int hd_sync_fail_count = 0;
+                int hd_rot_miss = 0; // consecutive frames the ring rotation test rejected
+                // Acquisition chunk: >= 2 frames, so the phase is scored on two ASMs
+                // (8192 symbols = 3 frames at 8PSK, 4 at 16APSK).
+                static constexpr int HD_CHUNK_SYMS = 8192;
+                int8_t *hd_sym_buffer = nullptr;
+                int8_t *hd_llr_buffer = nullptr;
+                int8_t *hd_llr_fifo = nullptr;
+                int hd_fifo_len = 0;
+                int hd_fifo_cap = 0;
+                float hd_phase_cos[16] = {0};
+                float hd_phase_sin[16] = {0};
+                float d_correlator_threshold = 0.5f;
+                std::vector<uint8_t> hd_asm_bits;
+                // One matched filter per bit phase, sized for up to 8 bits/symbol.
+                float hd_asm_ref[8][64] = {};
+                float hd_asm_ref_sq[8] = {0};
+                int hd_fifo_bit_phase = 0; // bit phase (mod d_bits_per_sym) of hd_llr_fifo[0]
+                // Symbol ring: a slip is a symbol-domain event and a rotated demap is not
+                // a rotated LLR, so the rotation is re-decided from the raw ASM symbols
+                // of each frame before that frame's body is demapped.
+                static constexpr int HD_RING_SYMS = 16384;
+                int8_t *hd_ring = nullptr;
+                long long hd_ring_total = 0;
+                int8_t *hd_frame_sym = nullptr;
+                int8_t *hd_frame_llr = nullptr;
+                void hd_ring_push(const int8_t *sym, int n);
+                bool hd_ring_copy(long long idx, int n, int8_t *out);
+                int hd_pick_rotation(long long sym0, int &conj_out, float &score_out);
+                bool hd_demap_frame(long long sym0, int phase, bool conj, int8_t *out);
+                bool d_conjugate = false;
+                std::unique_ptr<dsp::constellation_t> hd_constellation;
+
+                // 16APSK demapper calibration: npwr from the per-chunk MER plus an int8
+                // LLR gain. At npwr = 1 the two rings put neighbours on both sides of a
+                // bit decision and ~13% of LLR signs come out wrong. Off = npwr 1 / 50.
+                //
+                // "16apsk" = dsp::APSK16_CCSDS; the legacy dsp::APSK16 mapping is not used.
+                float d_gamma = 2.60f;       // 16APSK ring ratio (TX/RX must match)
+                bool d_llr_noise_cal = false; // true for 16APSK
+                float d_demap_npwr = 1.0f;   // per-axis noise variance used for demapping (fixed per lock)
+                float d_npwr_implied = 1.0f; // latest per-axis noise variance implied by the MER
+                float d_npwr_smooth = 0.0f;  // smoothed version, the one actually used
+                int d_mer_updates = 0;
+                int d_mer_settle = 2;        // chunks to ignore after a reset (estimator warm-up)
+                float d_llr_gain = 50.0f;    // current const_sca for the demapper
+                float d_llr_target = 28.0f;  // mean |LLR| the gain controller aims for
+                bool d_mer_valid = false;
+                void hd_build_asm_ref(float npwr);
+                void hd_update_llr_gain(const int8_t *llr, int count);
+
                 std::unique_ptr<CorrelatorGeneric> correlator;
                 std::unique_ptr<codings::ldpc::CCSDSLDPC> ldpc_dec;
                 std::unique_ptr<labrador::code_params_t> ldpc2_params;
@@ -80,7 +143,7 @@ namespace satdump
                 // UI Stuff
                 float cor_history[200];
 
-                float correlator_cor;
+                float correlator_cor = 0.0f;
                 float correlator_corr_norm = 0.0f;
                 bool correlator_locked = false;
 
@@ -96,7 +159,7 @@ namespace satdump
                 int correlator_search_window = 0;
 
                 float ldpc_history[200];
-                int ldpc_corr;
+                int ldpc_corr = 0;
 
                 // LDPC iterations actually used (with early termination) and its history.
                 int ldpc_iterations_used = 0;
@@ -125,6 +188,16 @@ namespace satdump
 
                 bool is_started = false;
 
+                // 8PSK helpers.
+                void feed_frame(int8_t *frame);
+                // Valid frames in the batch (-1 = full), used to flush at EOF.
+                void decode_batch(int lanes = -1);
+                void process_higher_order();
+                void demap_higher_order(const int8_t *sym, int nsyms, int phase, bool conjugate, int8_t *out);
+                float correlate_asm(const int8_t *bits, int pos, int nbits, const float *ref, float ref_sq, float &raw_out);
+                bool find_asm_window(const int8_t *bits, int center, int half, int nbits, int bit_phase, int &pos, float &corr, float &raw);
+                void hd_append_llrs(const int8_t *llr, int count);
+
             public:
                 CCSDSLDPCDecoderModule(std::string input_file, std::string output_file_hint, nlohmann::json parameters);
                 ~CCSDSLDPCDecoderModule();
@@ -136,7 +209,31 @@ namespace satdump
             public:
                 static std::string getID();
                 virtual std::string getIDM() { return getID(); };
-                static nlohmann::json getParams() { return {}; } // TODOREWORK
+                static nlohmann::json getParams()
+                {
+                    nlohmann::json v;
+                    v["constellation"] = "bpsk";
+                    v["ldpc_rate"] = "7/8";
+                    v["ldpc_block_size"] = 0;
+                    v["ldpc_iterations"] = 10;
+                    v["ldpc_algorithm"] = "min_sum";
+                    v["ldpc_nms_alpha"] = 0.8;
+                    v["ldpc_offset_beta"] = 0.0;
+                    v["ldpc_max_iterations"] = 50;
+                    v["ldpc_min_iterations"] = 1;
+                    v["ldpc_early_termination"] = true;
+                    v["ldpc_llr_clamp"] = 127;
+                    v["derandomize"] = true;
+                    v["long_poly"] = false;
+                    v["ccsds"] = true;
+                    v["ldpc2"] = false;
+                    v["internal_stream"] = false;
+                    v["llr_scaling"] = "calibrated";
+                    v["correlator_threshold"] = 0.5;
+                    v["gamma"] = 2.60;
+                    v["llr_noise_calibration"] = true;
+                    return v;
+                }
                 static std::shared_ptr<ProcessingModule> getInstance(std::string input_file, std::string output_file_hint, nlohmann::json parameters);
             };
         } // namespace ccsds

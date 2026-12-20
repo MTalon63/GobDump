@@ -40,6 +40,7 @@ option(BUILD_OPENMP "Build with OpenMP Optimizations" ON)
 option(BUILD_DOCS "Build with Doxygen Documentation" OFF)
 option(ENABLE_INSTALL "Enable INSTALL TARGET" ON)
 option(ENABLE_I18N "Enable internationalizaton (allows changing language)" ON)
+option(ENABLE_CRASHDUMP "Enable crashdump feature (requires libcpptrace or libbacktrace)" ON)
 
 # I18N
 if(ENABLE_I18N)
@@ -62,6 +63,22 @@ if(UNIX)
             set(CMAKE_INSTALL_PREFIX /usr CACHE PATH "Set CMAKE Default to /usr" FORCE)
         endif()
     endif(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+endif()
+
+if(UNIX AND NOT APPLE AND NOT ANDROID)
+    list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/deps")
+
+    # libuhd and the other SDR libraries come from the distro, but rtl-sdr cannot: Ubuntu
+    # still ships 2.0.1/2.0.2, which predates the RTL-SDR Blog V4L. linux/build_deps.sh puts
+    # the pinned release in deps/ and the plugin links that copy, so it has to be installed
+    # alongside GobDump or the installed binary would load the distro's older library instead.
+    if(EXISTS "${CMAKE_SOURCE_DIR}/deps/lib/librtlsdr.so.2.0.3")
+        install(FILES "${CMAKE_SOURCE_DIR}/deps/lib/librtlsdr.so.2.0.3"
+                DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(CODE "file(CREATE_LINK librtlsdr.so.2.0.3
+                              \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/librtlsdr.so.0\"
+                              SYMBOLIC)")
+    endif()
 endif()
 
 # $ORIGIN RUNPATH so installed binaries/plugins find the core lib under any prefix.
@@ -116,6 +133,10 @@ if(UNIX OR MINGW)
     set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -g")
     set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3")
 
+    if(ENABLE_CRASHDUMP)
+        set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -g")
+    endif()
+
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-psabi")
         set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-psabi")
@@ -135,7 +156,7 @@ if(UNIX OR MINGW)
         message("ZIQ Was enabled but libzstd was not found!")
         set(BUILD_ZIQ OFF)
     endif()
-else()
+elseif(NOT MSVC AND NOT BUILD_MSVC)
     # set(CMAKE_CXX_FLAGS "-Wall")
     # set(CMAKE_CXX_FLAGS_DEBUG "-g")
     set(CMAKE_CXX_FLAGS_RELEASE "-O2")
@@ -163,10 +184,12 @@ if(MSVC OR BUILD_MSVC)
     endif()
 
     # This should be the default, but sometimes it isn't apparently
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /MD")
-    set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} /MD")
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /MD /Z7")
+    set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} /MD /Z7")
     set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} /MDd")
     set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG} /MDd")
+    set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} /DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO")
+    set(CMAKE_SHARED_LINKER_FLAGS_RELEASE "${CMAKE_SHARED_LINKER_FLAGS_RELEASE} /DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO")
 
     # C4244/C4267 NOT suppressed: the only automatic detector for 64->32-bit bugs that hit Win64 but not Linux
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W3 /MP8 /EHsc /wd4305 /wd4273 /wd4661")
@@ -241,53 +264,11 @@ endif()
 project(GobDump VERSION "2.0.0")
 set(GOBDUMP_VERSION_TYPE "alpha")
 
-# Check if the current commit has a tag
-execute_process(
-    COMMAND git name-rev --name-only --tags HEAD
-    WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
-    OUTPUT_VARIABLE GIT_HAS_TAG
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
+# Version string (GOBDUMP_VERSION / GOBDUMP_VERSION_TAG) and the git files to watch. Shared with
+# src-core, which regenerates its version TU at build time - see cmake/version.cmake for why.
+include(cmake/version.cmake)
 
-# Get the current branch
-execute_process(
-    COMMAND git rev-parse --abbrev-ref HEAD
-    WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
-    OUTPUT_VARIABLE GIT_HAS_BRANCH
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
 
-# Get the latest abbreviated commit hash of current branch
-execute_process(
-    COMMAND git log -1 --format=%h
-    WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
-    OUTPUT_VARIABLE GIT_HASH
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-# Set version
-if(GIT_HAS_TAG STREQUAL "undefined" OR GIT_HAS_TAG STREQUAL "nightly")
-    message("-- Commit has no tag/nightly tag (${GIT_HAS_TAG}). Assume dev build")
-    if(NOT GOBDUMP_VERSION_TYPE STREQUAL "")
-        set(GOBDUMP_VERSION "${PROJECT_VERSION}-${GOBDUMP_VERSION_TYPE}-${GIT_HASH}")
-    else()
-        set(GOBDUMP_VERSION "${PROJECT_VERSION}-${GIT_HASH}")
-    endif()
-else()
-    message("-- Commit has tag (${GIT_HAS_TAG}). Assume release build")
-    if(NOT GOBDUMP_VERSION_TYPE STREQUAL "")
-        set(GOBDUMP_VERSION "${PROJECT_VERSION}")
-    else()
-        set(GOBDUMP_VERSION "${PROJECT_VERSION}-${GOBDUMP_VERSION_TYPE}")
-    endif()
-endif()
-
-# Set branch
-if(GIT_HAS_BRANCH STREQUAL "master")
-    set(GOBDUMP_VERSION_TAG "")
-else()
-    set(GOBDUMP_VERSION_TAG "${GIT_HAS_BRANCH}/${CMAKE_BUILD_TYPE}")
-endif()
 
 # Used for error messages
 string(LENGTH "${CMAKE_SOURCE_DIR}/" SOURCE_PATH_SIZE)
@@ -404,6 +385,8 @@ if((NOT ANDROID) AND ENABLE_INSTALL)
         install(DIRECTORY ${CMAKE_SOURCE_DIR}/resources DESTINATION share/gobdump)
         install(FILES ${CMAKE_SOURCE_DIR}/gobdump_cfg.json DESTINATION share/gobdump)
         install(FILES ${CMAKE_SOURCE_DIR}/icon.png DESTINATION share/gobdump)
+        # Square app icon for the desktop icon theme / AppImage (.DirIcon).
+        install(FILES ${CMAKE_SOURCE_DIR}/gobdump.png DESTINATION share/icons/hicolor/256x256/apps)
     endif()
     configure_file(${CMAKE_SOURCE_DIR}/satdump.desktop ${CMAKE_CURRENT_BINARY_DIR}/gobdump.desktop @ONLY)
 
@@ -416,6 +399,18 @@ if((NOT ANDROID) AND ENABLE_INSTALL)
                 FILES_MATCHING PATTERN "*.dll"
                 PATTERN "plugins" EXCLUDE
                 PATTERN "CMakeFiles" EXCLUDE)
+
+        # copy-runtime-dlls can finish before the plugins link, so resolve their driver
+        # DLLs here, where the installed plugin set is complete.
+        install(CODE "
+            execute_process(COMMAND \"${CMAKE_COMMAND}\"
+                -DDEST_DIR=\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}
+                -DPLUGIN_DIR=\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/gobdump/plugins
+                -DUHD_SHARE_DEST=\${CMAKE_INSTALL_PREFIX}/share
+                -DMINGW_BIN=${MINGW_RUNTIME_BIN}
+                -DOBJDUMP=${OBJDUMP_EXECUTABLE}
+                -P \"${CMAKE_CURRENT_LIST_DIR}/cmake/MinGWCopyRuntime.cmake\")
+")
     endif()
 
     # Create uninstall target
@@ -428,7 +423,11 @@ if((NOT ANDROID) AND ENABLE_INSTALL)
     set(CPACK_PACKAGE_VENDOR "GobDump")
     set(CPACK_PACKAGE_CONTACT "MTalon63")
 
-    set(CPACK_DEBIAN_PACKAGE_DEPENDS "libfftw3-bin, libvolk-bin | libvolk2-bin, libpng16-16, libnng1, librtlsdr0 | librtlsdr2, libhackrf0, libairspy0, libairspyhf1, libglfw3 | libglfw3-wayland, libzstd1, libjemalloc2 | libjemalloc1, libportaudiocpp0, libhdf5-hl-100t64 | libhdf5-hl-100 | libhdf5-103 | libhdf5-100 | libhdf5-310, libdbus-1-dev, libsqlite3-0, libxrandr2, libuhd4.1.0 | libuhd4.6.0 | libuhd4.8.0 | libuhd4.9.0")
+    # Keep distro-independent runtime dependencies here, and let CPack derive the
+    # exact SONAME packages (e.g. libvolk2.5 vs libvolk3.2 and libtiff5 vs
+    # libtiff6) from the binaries.  The old libvolk-bin/libvolk2-bin entries are
+    # utility packages and do not provide the libvolk shared library.
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS "libfftw3-bin, libpng16-16, libnng1, librtlsdr0 | librtlsdr2, libhackrf0, libairspy0, libairspyhf1, libglfw3 | libglfw3-wayland, libzstd1, libjemalloc2 | libjemalloc1, libportaudiocpp0, libhdf5-hl-100t64 | libhdf5-hl-100 | libhdf5-103 | libhdf5-100 | libhdf5-310, libdbus-1-dev, libsqlite3-0, libxrandr2, libuhd4.1.0 | libuhd4.6.0 | libuhd4.8.0 | libuhd4.9.0, libsecret-1-0")
     set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libomp5, ocl-icd-libopencl1, intel-opencl-icd, mesa-opencl-icd")
 
     set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
@@ -498,7 +497,7 @@ if((NOT ANDROID) AND ENABLE_INSTALL)
         endif()
     else()
         set(CPACK_GENERATOR DEB)
-        #set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+        set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
         set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
         set(CPACK_DEB_COMPONENT_INSTALL ON)
     endif()

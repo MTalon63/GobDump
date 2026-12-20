@@ -2,6 +2,7 @@
 
 #include "common/widgets/constellation.h"
 #include "deframer.h"
+#include "nadir_meteor_deframer.h"
 #include "pipeline/modules/base/filestream_to_filestream.h"
 
 namespace meteor
@@ -12,6 +13,9 @@ namespace meteor
     {
     protected:
         std::shared_ptr<CADUDeframer> def;
+        bool d_nadir_deframer = false;
+        std::shared_ptr<nadirstation::polar::MeteorDeframer> ndef;
+        std::vector<float> nd_soft;
 
         int frame_count = 0;
         int8_t *soft_buffer;

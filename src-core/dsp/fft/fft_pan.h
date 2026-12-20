@@ -16,7 +16,8 @@ namespace satdump
         private:
             std::mutex fft_mutex;
             volk::vector<float> fft_taps;
-            int fft_size;
+            int fft_size;      // bins the display asks for
+            int fft_plan_size; // length actually transformed; bounds zero padding
             bool work();
 
             void destroy_fft();
@@ -24,18 +25,20 @@ namespace satdump
             complex_t *fft_input_buffer;
             float *fft_output_buffer = nullptr;
 
-            int in_reshape_buffer = 0;
-            complex_t *fft_reshape_buffer;
-
             fftwf_complex *fftw_in;
             fftwf_complex *fftw_out;
             fftwf_plan fftw_plan;
 
             int rbuffer_rate = 0;
             int rbuffer_size = 0;
-            int rbuffer_skip = 0;
 
-            int reshape_buffer_size = 0;
+            // Position within the current decimation window, and how much of that window's
+            // leading samples have been collected for the pending line. Samples in between
+            // are skipped in place instead of being copied into a reshape buffer.
+            int line_pos = 0;
+            int line_fill = 0;
+
+            void emit_line();
 
         public:
             int p_size = 65536;
@@ -58,7 +61,7 @@ namespace satdump
             nlohmann::ordered_json get_cfg_list()
             {
                 nlohmann::ordered_json p;
-                add_param_list(p, "size", "int", {8192, 16384, 32768, 65536, 131072}, "FFT Size");
+                add_param_list(p, "size", "int", {8192, 16384, 32768, 65536, 131072, 262144, 524288}, "FFT Size");
                 add_param_simple(p, "samplerate", "float");
                 add_param_simple(p, "rate", "int", "FFT Rate");
                 add_param_simple(p, "avg_num", "float", "Avg Num");

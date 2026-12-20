@@ -8,7 +8,24 @@
 
 namespace satdump
 {
-    void RecorderApplication::add_vfo_live(std::string id, std::string name, double freq, pipeline::Pipeline vpipeline, nlohmann::json vpipeline_params)
+    void RecorderApplication::requestFocusTab(std::string id)
+    {
+        std::lock_guard<std::mutex> lck(focus_tab_mtx);
+        // Several downlinks can start in the same scheduler callback; keep the first request so
+        // the tab bar does not flip through all of them in one frame.
+        if (focus_tab.empty())
+            focus_tab = id;
+    }
+
+    std::string RecorderApplication::takeFocusTab()
+    {
+        std::lock_guard<std::mutex> lck(focus_tab_mtx);
+        std::string id = focus_tab;
+        focus_tab.clear();
+        return id;
+    }
+
+    void RecorderApplication::add_vfo_live(std::string id, std::string name, double freq, pipeline::Pipeline vpipeline, nlohmann::json vpipeline_params, bool focus)
     {
         vfos_mtx.lock();
 
@@ -26,6 +43,8 @@ namespace satdump
             vpipeline_params["baseband_format"] = "cf32";
             vpipeline_params["buffer_size"] = dsp::STREAM_BUFFER_SIZE; // This is required, as we WILL go over the (usually) default 8192 size
             vpipeline_params["start_timestamp"] = (double)time(0);     // Some pipelines need this
+        if (tracking_widget)
+            vpipeline_params["filler_timeout"] = tracking_widget->getAutoTrackCfg().rdas_filler_timeout;
 
             std::string output_dir = prepareAutomatedPipelineFolder(time(0), freq, vpipeline.id);
 
@@ -39,6 +58,9 @@ namespace satdump
             fft_plot->vfo_freqs.push_back({name, freq});
 
             vfo_list.push_back(wipInfo);
+
+            if (focus)
+                requestFocusTab(id);
         }
         catch (std::exception &e)
         {

@@ -4,28 +4,42 @@
 #include "handlers/product/image_product_handler.h"
 #include "handlers/product/product_handler.h"
 #include "handlers/product/punctiform_product_handler.h"
+#include "products/image/product_expression.h"
+#include "products/image_product.h"
 #include <exception>
 
 namespace satdump
 {
     namespace products
     { // TODOREWORK?
-        void process_product_with_handler(std::shared_ptr<Product> p, std::string directory)
+        void process_product_with_handler(std::shared_ptr<Product> p, std::string directory, std::string product_id)
         {
             std::shared_ptr<handlers::ProductHandler> handler = handlers::getProductHandlerForProduct(p);
 
             bool use_preset_cache = p->d_use_preset_cache;
 
             auto instr_cfg = handler->getInstrumentCfg();
+
+            if (!handlers::autogen_allows_product(instr_cfg, product_id))
+            {
+                logger->debug("No autogen composite for product " + product_id + " of instrument " + p->instrument_name);
+                return;
+            }
             if (instr_cfg.contains("presets"))
             {
                 for (auto &cfg : instr_cfg["presets"])
                 {
                     // TODOREWORK REMOVE THIS ASAP!!!!!!
-                    if (!cfg.contains("autogen"))
+                    if (!cfg.contains("autogen") || !cfg["autogen"].is_boolean() || !cfg["autogen"].get<bool>())
                         continue;
-                    if (!cfg["autogen"].get<bool>())
-                        continue;
+
+                    // Verify all required channels exist before running handler->process(),
+                    // otherwise a failed do_process() leaves the previous preset's image in img_handler!
+                    if (p->type == "image" && cfg.contains("expression") && cfg["expression"].is_string())
+                    {
+                        if (!check_expression_product_composite(static_cast<ImageProduct *>(p.get()), cfg["expression"].get<std::string>()))
+                            continue;
+                    }
 
                     try
                     {

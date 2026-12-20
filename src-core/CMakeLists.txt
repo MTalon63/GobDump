@@ -14,7 +14,29 @@ else()
     set(LIBRARIES_PATH "${CMAKE_INSTALL_FULL_LIBDIR}/gobdump/")
 endif()
 
-configure_file(${PROJECT_SOURCE_DIR}/src-core/satdump_varst.cxx ${PROJECT_BINARY_DIR}/satdump_varst.cpp @ONLY)
+# The version translation unit is generated at BUILD time, not at configure time (see
+# cmake/version.cmake): a configure-time configure_file() froze the commit into the binary, so
+# rebuilding and reinstalling the same build directory after later commits left the banner and
+# --help naming an older commit, mislabelling installs handed out for testing. The command re-runs
+# only when a git file it depends on changes, and configure_file() leaves the output untouched when
+# the string is unchanged, so ordinary builds neither re-run it nor relink for nothing.
+set(GOBDUMP_VERSION_CPP ${PROJECT_BINARY_DIR}/satdump_varst.cpp)
+add_custom_command(
+    OUTPUT ${GOBDUMP_VERSION_CPP}
+    COMMAND ${CMAKE_COMMAND}
+        -DGOBDUMP_SOURCE_DIR=${PROJECT_SOURCE_DIR}
+        -DGOBDUMP_PROJECT_VERSION=${PROJECT_VERSION}
+        -DGOBDUMP_VERSION_TYPE=${GOBDUMP_VERSION_TYPE}
+        -DGOBDUMP_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+        -DGOBDUMP_VERSION_TEMPLATE=${PROJECT_SOURCE_DIR}/src-core/satdump_varst.cxx
+        -DGOBDUMP_VERSION_OUTPUT=${GOBDUMP_VERSION_CPP}
+        -DRESOURCES_PATH=${RESOURCES_PATH}
+        -DLIBRARIES_PATH=${LIBRARIES_PATH}
+        -P ${PROJECT_SOURCE_DIR}/cmake/version.cmake
+    DEPENDS ${PROJECT_SOURCE_DIR}/src-core/satdump_varst.cxx ${GOBDUMP_VERSION_DEPENDS}
+    VERBATIM
+)
+add_custom_target(gobdump_version ALL DEPENDS ${GOBDUMP_VERSION_CPP})
 
 # NOTE: the generated satdump_varst.cpp is added explicitly below. Do NOT pass its absolute
 # path to GLOB_RECURSE: an absolute path makes CMake walk the whole binary tree, so any nested
@@ -197,6 +219,27 @@ endif()
 find_package(Threads REQUIRED)
 target_link_libraries(gobdump_core PUBLIC Threads::Threads)
 
+# OS credential store used by core/credentials.cpp
+if(WIN32)
+    target_link_libraries(gobdump_core PUBLIC advapi32)
+elseif(APPLE)
+    find_library(CREDS_SECURITY Security)
+    find_library(CREDS_COREFOUNDATION CoreFoundation)
+    # Security does not re-export CF* symbols in recent SDKs; SecItem* needs them
+    if(CREDS_SECURITY AND CREDS_COREFOUNDATION)
+        target_link_libraries(gobdump_core PUBLIC ${CREDS_SECURITY} ${CREDS_COREFOUNDATION})
+        target_compile_definitions(gobdump_core PUBLIC CREDS_HAVE_SECURITY=1)
+    endif()
+elseif(UNIX AND NOT ANDROID)
+    # Required: with no backend secrets are written to settings.json in plaintext.
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBSECRET REQUIRED libsecret-1)
+    target_link_libraries(gobdump_core PUBLIC ${LIBSECRET_LIBRARIES})
+    target_include_directories(gobdump_core PUBLIC ${LIBSECRET_INCLUDE_DIRS})
+    target_compile_definitions(gobdump_core PUBLIC CREDS_HAVE_LIBSECRET=1)
+    message(STATUS "Building with libsecret credential storage")
+endif()
+
 # Armadillo
 find_package(Armadillo)
 
@@ -215,6 +258,31 @@ endif()
 # OpenMP Linking for macOS
 if(APPLE AND BUILD_OPENMP)
     target_link_libraries(gobdump_core PUBLIC omp)
+endif()
+
+# CrashDump
+find_path(CPPTRACE_INCLUDE_DIR cpptrace/cpptrace.hpp)
+find_library(CPPTRACE_LIBRARY cpptrace)
+find_path(BACKTRACE_INCLUDE_DIR backtrace.h)
+find_library(BACKTRACE_LIBRARY backtrace)
+if(ENABLE_CRASHDUMP AND CPPTRACE_LIBRARY AND CPPTRACE_INCLUDE_DIR)
+    message("-- Building CrashDump with libcpptrace!")
+    target_link_libraries(gobdump_core PUBLIC ${CPPTRACE_LIBRARY})
+    target_include_directories(gobdump_core PUBLIC ${CPPTRACE_INCLUDE_DIR})
+    target_compile_definitions(gobdump_core PUBLIC SATDUMP_CRASHDUMP=1 SATDUMP_CRASHDUMP_CPPTRACE=1)
+elseif(ENABLE_CRASHDUMP AND WIN32 AND NOT MINGW)
+    message("-- Building CrashDump with Windows dbghelp!")
+    target_link_libraries(gobdump_core PUBLIC dbghelp)
+    target_compile_definitions(gobdump_core PUBLIC SATDUMP_CRASHDUMP=1 SATDUMP_CRASHDUMP_WINDOWS=1)
+elseif(ENABLE_CRASHDUMP AND BACKTRACE_LIBRARY AND BACKTRACE_INCLUDE_DIR)
+    message("-- Building CrashDump with libbacktrace!")
+    target_link_libraries(gobdump_core PUBLIC ${BACKTRACE_LIBRARY})
+    target_include_directories(gobdump_core PUBLIC ${BACKTRACE_INCLUDE_DIR})
+    target_compile_definitions(gobdump_core PUBLIC SATDUMP_CRASHDUMP=1)
+elseif(ENABLE_CRASHDUMP AND WIN32)
+    message("-- Building CrashDump with Windows dbghelp!")
+    target_link_libraries(gobdump_core PUBLIC dbghelp)
+    target_compile_definitions(gobdump_core PUBLIC SATDUMP_CRASHDUMP=1 SATDUMP_CRASHDUMP_WINDOWS=1)
 endif()
 
 if(BUILD_ZIQ2)
@@ -311,8 +379,12 @@ else()
     pkg_check_modules(FFTW3 REQUIRED fftw3f)
     target_link_libraries(gobdump_core PUBLIC ${FFTW3_LIBRARIES})
 
-    # NNG
-    find_library(NNG_LIBRARY nng REQUIRED)
+    if(APPLE)
+        find_library(NNG_LIBRARY nng PATHS ${CMAKE_SOURCE_DIR}/deps/lib NO_DEFAULT_PATH)
+    endif()
+    if(NOT NNG_LIBRARY)
+        find_library(NNG_LIBRARY nng REQUIRED)
+    endif()
     target_link_libraries(gobdump_core PUBLIC ${NNG_LIBRARY})
 
     if(BUILD_ZIQ)

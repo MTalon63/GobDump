@@ -117,6 +117,8 @@ void AirspySource::open()
 
     if (!has_10msps)
         available_samplerates.push_back(10e6);
+    else
+        available_samplerates.push_back(6e6);
 
     samplerate_widget.set_list(available_samplerates, false);
 
@@ -158,9 +160,7 @@ void AirspySource::stop()
     is_started = false;
 }
 
-void AirspySource::close()
-{
-}
+void AirspySource::close() {}
 
 void AirspySource::set_frequency(uint64_t frequency)
 {
@@ -194,7 +194,9 @@ void AirspySource::drawControlUI()
         gain_type = 1;
         gain_changed = true;
     }
-    if (RImGui::RadioButton("Manual", gain_type == 22))
+    // Manual gain is mode 2; the previous comparison against 22 never matched, so this
+    // radio button could never show as selected.
+    if (RImGui::RadioButton("Manual", gain_type == 2))
     {
         gain_type = 2;
         gain_changed = true;
@@ -230,10 +232,7 @@ void AirspySource::set_samplerate(uint64_t samplerate)
         throw satdump_exception("Unsupported samplerate : " + std::to_string(samplerate) + "!");
 }
 
-uint64_t AirspySource::get_samplerate()
-{
-    return samplerate_widget.get_value();
-}
+uint64_t AirspySource::get_samplerate() { return samplerate_widget.get_value(); }
 
 std::vector<dsp::SourceDescriptor> AirspySource::getAvailableSources()
 {

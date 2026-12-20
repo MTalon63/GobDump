@@ -16,7 +16,9 @@ namespace satdump
     {
         std::string url_req = url_host + url_path;
         std::string result;
-        while (satdump::perform_http_request(url_req, result) != 1)
+        // == 0, not != 1: a 4xx now returns 2 (permanent), and parsing that body as XML
+        // would throw on the error page instead of stopping the pagination.
+        while (satdump::perform_http_request(url_req, result) == 0)
         {
             // logger->trace("\nURL WAS : %s\n", url_req.c_str());
 

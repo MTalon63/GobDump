@@ -101,12 +101,26 @@ namespace satdump
                 logger->info("Setting up resampler...");
             }
 
-            fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+            // Go through apply_fft_settings() rather than a raw set_fft_settings(): the pan block
+            // clamps a padded size it cannot afford, and Start was the one path that asked for a size
+            // and then ignored what came back - the combo kept showing 65536 at 1 Msps while the
+            // block ran 32768. apply_fft_settings() writes the effective size back into fft_size, the
+            // combo index and both plots, so the UI and the data agree.
+            apply_fft_settings();
             waterfall_plot->set_rate(fft_rate, waterfall_rate);
             fft_plot->bandwidth = get_samplerate();
 
             splitter->input_stream = current_decimation > 1 ? decim_ptr->output_stream : source_ptr->output_stream;
+
+            // The FFT and file sink workers leave their loops on end-of-stream, which happens
+            // when the SDR is stopped or the cable is pulled. Restart them with the splitter:
+            // otherwise the splitter's outputs have no reader, and it blocks in swap() as soon
+            // as its buffer queue fills (frozen FFT, then a hang on the next Stop).
+            fft->stop();
+            file_sink->stop();
             splitter->start();
+            fft->start();
+            file_sink->start();
             is_started = true;
         }
         catch (std::runtime_error &e)
@@ -139,6 +153,8 @@ namespace satdump
         rec_cfg[sources[sdr_select_id].name]["xconverter_frequency"] = xconverter_frequency;
         rec_cfg[sources[sdr_select_id].name]["decimation"] = current_decimation;
         db->set_user_json("recorder_sdr_settings", rec_cfg);
+        // Persist FFT/waterfall settings on stop since Android kills processes without running destructors
+        save_settings();
     }
 
     void RecorderApplication::try_load_sdr_settings()
@@ -187,6 +203,8 @@ namespace satdump
             pipeline_params["baseband_format"] = "cf32";
             pipeline_params["buffer_size"] = dsp::STREAM_BUFFER_SIZE; // This is required, as we WILL go over the (usually) default 8192 size
             pipeline_params["start_timestamp"] = (double)time(0);     // Some pipelines need this
+            if (tracking_widget)
+                pipeline_params["filler_timeout"] = tracking_widget->getAutoTrackCfg().rdas_filler_timeout;
 
             try
             {
@@ -235,8 +253,10 @@ namespace satdump
                 logger->critical(input_file);
                 int start_level = pipeline.live_cfg.normal_live[pipeline.live_cfg.normal_live.size() - 1];
                 std::string input_level = pipeline.steps[start_level].level;
+                nlohmann::json offline_params = pipeline_params;
+                offline_params.erase("filler_timeout"); // Tracker-only; do not run it during offline post-processing.
                 eventBus->fire_event<explorer::ExplorerAddHandlerEvent>(
-                    {std::make_shared<handlers::OffProcessingHandler>(pipeline, input_level, input_file, pipeline_output_dir, pipeline_params), false, true});
+                    {std::make_shared<handlers::OffProcessingHandler>(pipeline, input_level, input_file, pipeline_output_dir, offline_params), false, true});
             }
 
             {
@@ -303,14 +323,15 @@ namespace satdump
 #endif
     }
 
-    void RecorderApplication::try_init_tracking_widget()
+    void RecorderApplication::try_init_tracking_widget(nlohmann::json cli_set)
     {
         if (tracking_widget == nullptr)
         {
-            tracking_widget = new TrackingWidget();
+            tracking_widget = new TrackingWidget(cli_set);
 
             tracking_widget->aos_callback = [this](AutoTrackCfg autotrack_cfg, SatellitePass, TrackedObject obj)
             {
+                rdas_filler_detected.store(false);
                 if (autotrack_cfg.multi_mode || obj.downlinks.size() > 1)
                 {
                     if (!autotrack_cfg.multi_mode)
@@ -336,7 +357,7 @@ namespace satdump
                             if (this_tle.has_value())
                                 name = this_tle->name;
                             name += " - " + format_notated(dl.frequency, "Hz");
-                            add_vfo_live(id, name, dl.frequency, dl.pipeline_selector->selected_pipeline, dl.pipeline_selector->getParameters());
+                            add_vfo_live(id, name, dl.frequency, dl.pipeline_selector->selected_pipeline, dl.pipeline_selector->getParameters(), autotrack_cfg.select_started_pipeline);
                         }
 
                         if (dl.record)
@@ -380,6 +401,9 @@ namespace satdump
                         pipeline_selector.setParameters(obj.downlinks[0].pipeline_selector->getParameters());
                         pipeline_selector.selected_pipeline.steps = obj.downlinks[0].pipeline_selector->selected_pipeline.steps;
                         start_processing();
+
+                        if (autotrack_cfg.select_started_pipeline)
+                            requestFocusTab("##live");
                     }
 
                     if (obj.downlinks[0].record)

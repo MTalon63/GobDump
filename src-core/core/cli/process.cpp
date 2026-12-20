@@ -25,6 +25,6 @@ namespace satdump
             std::filesystem::create_directories(directory);
 
         auto p = products::loadProduct(product);
-        satdump::products::process_product_with_handler(p, directory);
+        satdump::products::process_product_with_handler(p, directory, std::filesystem::path(product).filename().string());
     }
 } // namespace satdump

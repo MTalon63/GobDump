@@ -12,6 +12,10 @@ namespace meteor
         : satdump::pipeline::base::FileStreamToFileStreamModule(input_file, output_file_hint, parameters), constellation(1.0, 0.15, demod_constellation_size)
     {
         def = std::make_shared<CADUDeframer>();
+        if (parameters.count("deframer_engine") > 0)
+            d_nadir_deframer = parameters["deframer_engine"].get<std::string>() == "nadir";
+        if (d_nadir_deframer)
+            ndef = std::make_shared<nadirstation::polar::MeteorDeframer>();
 
         soft_buffer = new int8_t[BUFFER_SIZE];
 
@@ -25,19 +29,34 @@ namespace meteor
         while (should_run())
         {
             // Read a buffer
-            read_data((uint8_t *)soft_buffer, BUFFER_SIZE);
+            const std::size_t got = read_data((uint8_t *)soft_buffer, BUFFER_SIZE);
+            if (got == 0)
+                break;
 
-            std::vector<std::array<uint8_t, CADU_SIZE>> frames = def->work(soft_buffer, BUFFER_SIZE);
-
-            // Count frames
-            frame_count += frames.size();
-
-            // Write to file
-            if (frames.size() > 0)
+            if (d_nadir_deframer)
             {
-                for (std::array<uint8_t, CADU_SIZE> frm : frames)
+                nd_soft.resize(got);
+                for (std::size_t i = 0; i < got; i++)
+                    nd_soft[i] = float(soft_buffer[i]);
+                auto frames = ndef->feed(nd_soft);
+                frame_count += int(frames.size());
+                for (const auto &frm : frames)
+                    write_data(const_cast<uint8_t *>(frm.bytes.data()), 1024);
+            }
+            else
+            {
+                std::vector<std::array<uint8_t, CADU_SIZE>> frames = def->work(soft_buffer, BUFFER_SIZE);
+
+                // Count frames
+                frame_count += frames.size();
+
+                // Write to file
+                if (frames.size() > 0)
                 {
-                    write_data(&frm[0], CADU_SIZE);
+                    for (std::array<uint8_t, CADU_SIZE> frm : frames)
+                    {
+                        write_data(&frm[0], CADU_SIZE);
+                    }
                 }
             }
         }
@@ -50,9 +69,17 @@ namespace meteor
     nlohmann::json METEORHRPTDecoderModule::getModuleStats()
     {
         auto v = satdump::pipeline::base::FileStreamToFileStreamModule::getModuleStats();
-        v["deframer_lock"] = def->getState() == 12;
-        std::string deframer_state = def->getState() == 0 ? "NOSYNC" : (def->getState() == 2 || def->getState() == 6 ? "SYNCING" : "SYNCED");
-        v["deframer_state"] = deframer_state;
+        if (d_nadir_deframer)
+        {
+            v["deframer_lock"] = ndef->locked();
+            v["deframer_state"] = ndef->locked() ? "SYNCED" : "NOSYNC";
+        }
+        else
+        {
+            v["deframer_lock"] = def->getState() == 12;
+            std::string deframer_state = def->getState() == 0 ? "NOSYNC" : (def->getState() == 2 || def->getState() == 6 ? "SYNCING" : "SYNCED");
+            v["deframer_state"] = deframer_state;
+        }
         v["frame_count"] = frame_count;
         return v;
     }
@@ -77,9 +104,9 @@ namespace meteor
 
                 ImGui::SameLine();
 
-                if (def->getState() == 0)
+                if (d_nadir_deframer ? !ndef->locked() : def->getState() == 0)
                     ImGui::TextColored(style::theme.red, "NOSYNC");
-                else if (def->getState() == 2 || def->getState() == 6)
+                else if (!d_nadir_deframer && (def->getState() == 2 || def->getState() == 6))
                     ImGui::TextColored(style::theme.orange, "SYNCING");
                 else
                     ImGui::TextColored(style::theme.green, "SYNCED");

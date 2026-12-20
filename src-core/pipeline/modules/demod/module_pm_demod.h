@@ -1,4 +1,7 @@
 #pragma once
+#include <memory>
+#include <vector>
+#include <complex>
 
 #include "common/dsp/clock_recovery/clock_recovery_mm.h"
 #include "common/dsp/demod/pm_to_bpsk.h"
@@ -6,6 +9,8 @@
 #include "common/dsp/pll/costas_loop.h"
 #include "common/dsp/pll/pll_carrier_tracking.h"
 #include "module_demod_base.h"
+
+namespace nadirstation { namespace polar { class MeteorDemod; } }
 
 namespace satdump
 {
@@ -38,6 +43,12 @@ namespace satdump
 
                 uint64_t d_subccarier_offset = 0;
 
+                bool d_nadir_engine = false;
+                std::unique_ptr<nadirstation::polar::MeteorDemod> nadir_demod;
+                std::vector<std::complex<float>> nadir_iq;
+                std::vector<float> nadir_soft;
+                void processNadir();
+
                 int8_t *sym_buffer;
 
             public:
@@ -52,7 +63,7 @@ namespace satdump
             public:
                 static std::string getID();
                 virtual std::string getIDM() { return getID(); };
-                static nlohmann::json getParams() { return {}; } // TODOREWORK
+                static nlohmann::json getParams() { return BaseDemodModule::getParams(); }
                 static std::shared_ptr<ProcessingModule> getInstance(std::string input_file, std::string output_file_hint, nlohmann::json parameters);
             };
         } // namespace demod

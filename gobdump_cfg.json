@@ -136,6 +136,34 @@
 			"description": "The logger level of SatDump in the console.\nEg, if you wish to only show errors\nor every little thing that's going on",
 			"no_live": true
 		},
+		"notify_level": {
+			"type": "labeled_options",
+			"value": "errors_notices",
+			"name": "Popup Notifications",
+			"options": [
+				[
+					"off",
+					"Off"
+				],
+				[
+					"errors",
+					"Errors only"
+				],
+				[
+					"errors_notices",
+					"Errors and notices"
+				],
+				[
+					"warnings",
+					"Warnings and errors"
+				],
+				[
+					"notices",
+					"Notices, warnings and errors"
+				]
+			],
+			"description": "Which log messages should pop up on screen.\nNotices and warnings are always written to the log."
+		},
 		"log_to_file": {
 			"type": "bool",
 			"value": true,
@@ -481,13 +509,22 @@
 	// Advanced user settings
 	// Should NOT be touched by the average user
 	"advanced_settings": {
-		// DSP Buffer size. The default 1MB uses
-		// too much RAM for operation on some SBCs
-		// with only 256MB or such.
-		// Changing this will drastically reduce
-		// RAM utilization, but be careful to NOT go
-		// too low or things will break!
+		// DSP Buffer size, in samples, applied to every stream and ring buffer at
+		// startup. The default is 1 MB, which uses a lot of RAM on small SBCs and
+		// phones; lowering it reduces memory use, but too low a value will overflow
+		// the buffers and drop samples. Must be between 16384 and 33554432.
 		// ------------------------------------------------------
-		// "default_buffer_size": 100e3
+		"default_buffer_size": 1000000,
+		// Nice level applied to the threads that run the live DSP chain and the SDR
+		// reader. 0 leaves them alone. Positive values lower their priority (always
+		// allowed), negative values raise it and normally require privileges, so on
+		// Android a negative value will be refused and logged.
+		// ------------------------------------------------------
+		"stream_thread_nice": 0,
+		// Number of IIO kernel buffers the PlutoSDR source queues ahead of the reader. More
+		// buffers ride out host scheduling hiccups at the cost of latency and kernel memory;
+		// fewer lower latency and make an underflow more likely. 16 is ~333 ms at 48 MSPS CS8.
+		// ------------------------------------------------------
+		"plutosdr_iio_buffer_count": 16
 	}
 }

@@ -4,6 +4,7 @@
 #include "logger.h"
 
 #include "core/config.h"
+#include "core/credentials.h"
 
 #include "loader/archive_loader.h"
 
@@ -14,6 +15,18 @@ namespace
 {
     bool _loader_open = false;
     std::unique_ptr<satdump::ArchiveLoader> _loader = nullptr;
+
+    // EUMETSAT tokens stay in the OS keyring; the user table only holds the marker.
+    std::string getEumetsatCredential(const char *id)
+    {
+        bool migrated = false;
+        std::string secret = satdump::creds::expand(id, satdump::db->get_user(id, ""), &migrated);
+        if (migrated)
+            satdump::db->set_user(id, satdump::creds::marker());
+        return secret;
+    }
+
+    void setEumetsatCredential(const char *id, const std::string &secret) { satdump::db->set_user(id, satdump::creds::collapse(id, secret)); }
 } // namespace
 
 void provideExplorerFileLoader(const satdump::explorer::ExplorerRequestFileLoad &evt);
@@ -42,8 +55,8 @@ public:
         {
             _loader = std::make_unique<satdump::ArchiveLoader>();
 
-            std::string eumetsat_user_consumer_credential = satdump::db->get_user("firstparty_products/eumetsat_credentials_key", "");
-            std::string eumetsat_user_consumer_secret = satdump::db->get_user("firstparty_products/eumetsat_credentials_secret", "");
+            std::string eumetsat_user_consumer_credential = getEumetsatCredential("firstparty_products/eumetsat_credentials_key");
+            std::string eumetsat_user_consumer_secret = getEumetsatCredential("firstparty_products/eumetsat_credentials_secret");
 
             if (eumetsat_user_consumer_credential.size())
                 _loader->eumetsat_user_consumer_credential = eumetsat_user_consumer_credential;
@@ -62,7 +75,7 @@ public:
 
         ImGui::Text(_("EUMETSAT User «Consumer Secret»"));
         ImGui::SameLine();
-        ImGui::InputText("##eumetsattokenloader_secret", &_loader->eumetsat_user_consumer_secret);
+        ImGui::InputText("##eumetsattokenloader_secret", &_loader->eumetsat_user_consumer_secret, ImGuiInputTextFlags_Password);
     }
 
     static void saveConfig()
@@ -70,8 +83,8 @@ public:
         if (_loader == nullptr)
             return;
 
-        satdump::db->set_user("firstparty_products/eumetsat_credentials_key", _loader->eumetsat_user_consumer_credential);
-        satdump::db->set_user("firstparty_products/eumetsat_credentials_secret", _loader->eumetsat_user_consumer_secret);
+        setEumetsatCredential("firstparty_products/eumetsat_credentials_key", _loader->eumetsat_user_consumer_credential);
+        setEumetsatCredential("firstparty_products/eumetsat_credentials_secret", _loader->eumetsat_user_consumer_secret);
     }
 
     static void renderExplorerLoaderButton(const satdump::explorer::RenderLoadMenuElementsEvent &evt)

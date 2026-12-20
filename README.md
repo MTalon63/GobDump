@@ -45,6 +45,34 @@ Quick-Start :
 ![GobDump as described below](gui-live-source.png)
 _GobDump tuned to 103 MHz using a HydraSDR_
 
+### Advanced mode
+
+`Settings` has a general advanced-mode toggle. Off, it keeps the settings most people
+need in front of you; on, it exposes the knobs that are only useful when something is
+going wrong or being tuned:
+
+- **Advanced settings**: the `Advanced Settings` header in `Settings` is a JSON tree
+  editor for the `advanced_settings` block of `gobdump_cfg.json`: `default_buffer_size`
+  (16 kB to 32 MB, the DSP buffer size), `stream_thread_nice` (nice level for the
+  streaming threads) and `plutosdr_iio_buffer_count` (IIO buffers PlutoSDR asks the
+  kernel for, 16 by default). They take effect the next time you press Start.
+- **Recorder**: the recording panel shows the instantaneous and average write rate next
+  to the accumulated size, plus what the selected baseband format should sustain at the
+  current sample rate. A disk that cannot keep up is then visible while recording rather
+  than when the file turns out short.
+- **Radio telemetry**: USRP shows the RFIC temperature and RSSI, PlutoSDR shows the board
+  identity and die temperature.
+- **USRP overclocking**: the "Allow overclocking" switch only appears here; see the USRP
+  section below.
+
+#### Support bundle
+
+`Settings` -> `Support Bundle` writes a zip with the settings, `main.db`, the log and
+version information, ready to attach to a bug report. Credentials are stripped from it
+first: EUMETSAT keys, the Space-Track login and similar values are stored in plain text,
+so anything assigned to a password/token/key-like field is replaced with `***` on the way
+out.
+
 ## CLI Version
 
 ![GobDump CLI initializing](cli-init.png)
@@ -81,6 +109,14 @@ This writes `MSUGS_VIS_Aligned` (or `MSUGS_VIS-1_Aligned` / `MSUGS_VIS-2_Aligned
 when the merge ROIs are unavailable), restores the raw products' channel
 transforms in their `product.cbor` if they were lost, and updates the directory's
 `dataset.json`.
+
+For Elektro-L the RDAS slots are not plain 15-minute steps: the schedule is phase-locked
+to 00:00 UTC plus `rdas_slot_offset_seconds`, a per-satellite offset (default -15 s), so
+the same slot grid holds across days. `rdas_skip_xrit_slots` drops the slots at :14 and
+:44 past every third hour, when the satellite is transmitting LRIT/HRIT rather than RDAS,
+and the pass clamp has been raised to 4 hours so a continuous GEO downlink is extended in
+place instead of being restarted at the next AOS. Both knobs live in the
+autotrack/scheduler settings.
 
 ### Live processing
 
@@ -147,6 +183,7 @@ make test                                     # build, then run ctest
 make install                                  # install to CMAKE_INSTALL_PREFIX
 make reconfigure                              # re-run CMake after changing options
 make clean / make distclean                   # clean outputs / wipe the build dir
+make deps                                     # dependencies (Setup-MSYS2.sh, build_deps.sh per platform)
 ```
 
 The CMake commands below remain the canonical way to build; the `Makefile` only
@@ -165,6 +202,7 @@ wants the plugins.
 | `BUILD_TOOLS` | `OFF` | Extra tools programs |
 | `BUILD_DOCS` | `OFF` | Doxygen docs |
 | `ENABLE_I18N` | `ON` | Translations |
+| `GOBDUMP_AUTO_BUILD_DEPS` | `ON` | Linux: build the bundled deps (uhd-oc, BirriaSDR) on first configure |
 
 #### Profiling the DSP kernels
 
@@ -223,8 +261,8 @@ General build instructions (Homebrew is required):
 ```bash
 # Install build tools and dependencies
 brew install cmake ninja dylibbundler libtool autoconf automake meson orc libxml2 zlib \
-             portaudio boost nng volk libomp glfw3 fftw jemalloc zstd armadillo hdf5 \
-             sqlite3 pkg-config protobuf grpc
+             portaudio boost volk libomp glfw fftw jemalloc zstd armadillo hdf5 \
+             sqlite3 pkg-config protobuf grpc cpptrace
 
 # Clone GobDump
 git clone -b ports https://github.com/MTalon63/GobDump.git
@@ -232,6 +270,7 @@ cd GobDump
 
 # Build the dependencies GobDump builds from source (not from Homebrew)
 macOS/build_deps.sh
+macOS/build_nng.sh   # NNG 1.x; Homebrew's nng 2.x removed the 1.x headers
 
 # Build
 make build        # or: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLUGINS_ALL=ON && cmake --build build --parallel
@@ -258,6 +297,7 @@ sudo apt install git build-essential cmake ninja-build pkgconf libfftw3-dev libp
                  libtiff-dev libjemalloc-dev libcurl4-openssl-dev libsqlite3-dev
 sudo apt install libvolk-dev       # If this package is not found, use libvolk2-dev or libvolk1-dev
 sudo apt install libnng-dev        # If this package is not found, follow the NNG instructions below
+sudo apt install libsecret-1-dev   # Required: credentials go to the OS keyring, configure fails without it
 
 sudo apt install ocl-icd-opencl-dev opencl-headers
 
@@ -273,6 +313,7 @@ sudo apt install libomp-dev                                       # Shouldn't be
 sudo apt install intel-opencl-icd                                 # Enables OpenCL for Intel Integrated Graphics
 sudo apt install mesa-opencl-icd                                  # For AMD Radeon cards *BEFORE series 5000*; newer cards need the official AMD drivers
 sudo apt install libarmadillo-dev
+sudo apt install libboost-all-dev libusb-1.0-0-dev python3-mako   # For USRP and BirriaSDR (used by linux/build_deps.sh)
 
 # One-liner to install all dependencies:
 sudo apt install git build-essential cmake ninja-build pkgconf libfftw3-dev libpng-dev \
@@ -281,7 +322,7 @@ sudo apt install git build-essential cmake ninja-build pkgconf libfftw3-dev libp
                  libglfw3-dev zenity portaudio19-dev libzstd-dev libhdf5-dev librtlsdr-dev \
                  libhackrf-dev libairspy-dev libairspyhf-dev libad9361-dev libiio-dev \
                  libbladerf-dev libomp-dev intel-opencl-icd mesa-opencl-icd \
-                 libdbus-1-dev libarmadillo-dev libsqlite3-dev
+                 libdbus-1-dev libarmadillo-dev libsqlite3-dev libsecret-1-dev
 ```
 
 </details>
@@ -291,7 +332,7 @@ sudo apt install git build-essential cmake ninja-build pkgconf libfftw3-dev libp
 
 ```bash
 sudo dnf install git cmake ninja-build g++ fftw-devel volk-devel libpng-devel jemalloc-devel \
-                 libtiff-devel nng-devel curl-devel sqlite-devel
+                 libtiff-devel nng-devel curl-devel sqlite-devel libsecret-devel
 sudo dnf install ocl-icd opencl-headers
 
 # (Optional)
@@ -313,7 +354,7 @@ sudo dnf install intel-opencl                                       # Enables Op
 # Adding the testing repository is required for libvolk-dev.
 # You need to build libnng from source, see below.
 sudo apk add git cmake ninja make g++ pkgconf fftw-dev libvolk-dev libpng-dev \
-             jemalloc-dev tiff-dev curl-dev sqlite-dev
+             jemalloc-dev tiff-dev curl-dev sqlite-dev libsecret-dev
 sudo apk add opencl-dev
 
 # (Optional)
@@ -339,6 +380,8 @@ sudo apk add librtlsdr-dev hackrf-dev airspyone-host-dev airspyhf-dev  # Librari
 sudo emerge --ask dev-vcs/git sci-libs/fftw dev-libs/jemalloc sci-libs/volk \
                   media-libs/libpng media-libs/tiff net-misc/curl dev-db/sqlite
 
+sudo emerge --ask app-crypt/libsecret    # Required: credentials go to the OS keyring
+
 sudo emerge --ask media-libs/glfw gnome-extra/zenity sys-apps/dbus          # Only if you want to build the GUI Version
 sudo emerge --ask media-libs/portaudio                                      # Only if you want audio output
 sudo emerge --ask app-arch/zstd                                             # Only if you want to build with ZIQ Recording compression
@@ -358,7 +401,7 @@ sudo emerge --ask dev-libs/opencl-icd-loader                                # Op
 ```bash
 sudo zypper install git gcc-c++ cmake ninja pkgconf fftw3-devel libpng-devel \
                     libtiff-devel jemalloc-devel libcurl-devel volk-devel \
-                    nng-devel sqlite3-devel
+                    nng-devel sqlite3-devel libsecret-devel
 sudo zypper install opencl-headers libOpenCL1
 
 # (Optional)
@@ -375,6 +418,16 @@ sudo zypper install Mesa-libOpenCL                                         # For
 ```
 
 </details>
+
+---
+
+Credential storage: passwords (EUMETSAT, etc.) are kept in the OS keyring through
+libsecret, so `libsecret-1-dev` / `libsecret-devel` / `libsecret-dev` is **required** on
+Linux and BSD - configure stops with a pkg-config error without it. Windows uses the
+Credential Manager and macOS the Keychain, nothing extra to install there. The keyring
+service itself (gnome-keyring, KWallet with the Secret Service interface) has to be running
+in your session; without one the keyring calls fail and the secret falls back to plaintext
+in `settings.json` (the GUI warns about it in its log).
 
 ---
 
@@ -418,6 +471,112 @@ make run     # CLI;  make ui  for the GUI
 Add `-DBUILD_GUI=OFF` if you do not want the GUI. MSU-GS layer alignment is
 built into GobDump - no external binary or OpenCV dependency.
 
+### Android (building the APK)
+
+The prebuilt APKs come from CI - see the Android section further down, which also lists
+which SDRs work there. This is only for building your own. The native dependencies are
+built once, then the APK:
+
+```bash
+cd android/deps && ./build.sh          # needs ANDROID_HOME with NDK 25.2.9519653
+cd .. && ./gradlew assembleRelease     # -> app/build/outputs/apk/release/app-release-unsigned.apk
+```
+
+The APK comes out unsigned; sign it with your own key before installing
+(`apksigner sign --ks … app-release-unsigned.apk`).
+
+#### USRP / Ettus hardware (all platforms)
+
+Every platform builds the same UHD: [uhd-oc](https://github.com/MothMaux/uhd-oc), a
+B210-oriented fork of UHD 4.9, with the GobDump hotplug patch applied on top. One
+driver everywhere is deliberate - the "Allow overclocking" switch below means the
+same thing on Linux, Windows, macOS and Android, and a B2xx behaves the same whichever
+of them you run.
+
+The patch fixes a real failure: the stock library aborts the whole process when a B2xx
+is unplugged and cannot reliably reopen it afterwards (upstream issue
+[#803](https://github.com/EttusResearch/uhd/issues/803)). It lives in
+[patches/uhd-4.10-b200-hotplug.patch](patches/uhd-4.10-b200-hotplug.patch); the "4.10"
+in the name is historical, since it applies to the fork's 4.9 base as well, and stock
+Ettus 4.10 is no longer built at all.
+
+The dependency scripts apply it automatically, so there is nothing extra to do:
+
+| Platform | How UHD gets built |
+|---|---|
+| Windows | `windows/build_deps.ps1` clones, patches and builds uhd-oc |
+| macOS | `macOS/build_deps.sh` clones, patches and builds uhd-oc (pinned to a commit) |
+| Linux | built automatically by the first CMake configure (`linux/build_deps.sh` is run for you); disable with `-DGOBDUMP_AUTO_BUILD_DEPS=OFF` |
+| Android | `android/deps/build.sh` builds Boost and [uhd-oc](https://github.com/MothMaux/uhd-oc) for `arm64-v8a` only |
+
+On Linux uhd-oc is built into `deps/` on the first configure (needs
+`libboost-all-dev libusb-1.0-0-dev python3-mako`; run `linux/build_deps.sh`
+manually to see its output). It is also installed into the package
+(`lib/gobdump`), so packaged builds always run the patched driver. Delete `deps/`
+to force a rebuild; pass `-DGOBDUMP_AUTO_BUILD_DEPS=OFF` to build against the
+system `libuhd` instead (hot-unplug safety is then not guaranteed). To compare against a stock
+UHD, delete `deps/` and run the script with `GOBDUMP_UHD_NO_PATCH=1`, which
+builds the same version without the patch; the marker in `deps/.uhd-built`
+records which of the two is installed and the script refuses to reuse the wrong
+one.
+
+Firmware/FPGA images are not part of libuhd, and they are not part of GobDump either.
+Because UHD is built from source into `deps/`, no `uhd-host` package sits behind it and
+nothing populates `/usr/share/uhd/images` for it - on Windows and macOS no such package
+exists at all. So the images have to be fetched once by hand: Settings -> USRP SDR can
+download the Ettus firmware and FPGA images (or a clone's bitstream) into the app's
+images directory, or you run `uhd_images_downloader` from any UHD install and keep the
+result wherever you like.
+
+UHD looks in `UHD_IMAGES_DIR` first, then in the images directory of the prefix it was
+built for, which for the bundled build is `deps/share/uhd/images`. If you keep the files
+anywhere else, point the "UHD Images Path" setting in Settings -> USRP SDR at that
+directory; without the images the board enumerates but stays in its bootloader, since
+there is no firmware for UHD to upload. A genuine B210 needs `usrp_b200_fw.hex` and its
+`b210_fpga.bin`; a clone needs its own bitstream instead, as it differs from Ettus'.
+
+uhd-oc's AD9361 driver allows clocks up to 122.88 MSPS (it was developed and tested
+on a LibreSDR clone), which is what makes the higher sample rates reachable over
+USB 3; Ettus caps the AD9361 well below that. The "Allow overclocking" switch lives
+in Settings -> USRP SDR. Overclocking is off by default and only shown in advanced mode, where
+the same panel also reports the RFIC temperature and RSSI. Overclocking is at your own risk -
+Analog Devices and Ettus both warn about degraded performance and possible damage, and the
+genuine B210 is only stable to roughly 75 MSPS.
+
+To build against your own checkout - for example a port of that fork onto a newer
+UHD, with the bionic and hotplug changes already applied - set `UHD_OC_SRC` to its
+path when running `android/deps/build.sh`. The script then skips the clone and the
+patches and builds that tree.
+
+On Android there is no system-wide image directory at all: UHD is pointed at
+`Android/data/eu.mrtalon.gobdump/files/uhd_images`, which the downloader fills and which
+you can also copy into over MTP, or with
+`adb push usrp_b200_fw.hex b210_fpga.bin /sdcard/Android/data/eu.mrtalon.gobdump/files/uhd_images/`.
+If you keep the images elsewhere on the phone, set "UHD Images Path" to that folder.
+
+Android also has to be told to let the app use the device: the usual USB
+permission dialog appears the first time a USRP is probed, and the SDR list
+refreshes once permission is granted. Note that a phone acts as a USB 2.0 host
+in most cases, which limits B2xx streaming to roughly 8 Msamples/s, and a B210
+needs its own 6 V supply rather than bus power. Does not apply to LibreSDR B2x0, as they are
+powered with USB-C only.
+
+#### BirriaSDR / MT7921AU hardware (Windows, Linux, macOS)
+
+BirriaSDR (MediaTek MT7921AU / MT7925 WiFi 6E dongles) is not packaged anywhere
+either, so the dependency scripts build
+[MTalon63's fork](https://github.com/MTalon63/BirriaSDR) at its `gobdump-dep`
+branch into the same `deps/` prefix uhd-oc uses:
+`windows/Setup-MSYS2.sh`, `windows/build_deps.ps1`, `linux/build_deps.sh` and
+`macOS/build_deps.sh` all do it, and on Linux the first CMake configure runs that
+script for you.
+
+The plugin (`PLUGIN_BIRRIASDR_SDR_SUPPORT`, on by default) only needs the library
+to be findable: when it is missing, configure prints
+`BirriaSDR Library could not be found! Not building.` and the rest of GobDump
+builds normally. The MSVC ARM64 installer ships without this SDR source (that dep
+set has no libusb). Delete `deps/` to pick up a newer `gobdump-dep`.
+
 ### Raspberry Pi
 
 Same as the Linux instructions above. On a Raspberry Pi 3 (any revision) or older, use
@@ -426,15 +585,37 @@ Same as the Linux instructions above. On a Raspberry Pi 3 (any revision) or olde
 ### Android
 
 Android APKs are built by the GobDump CI and attached to the [GobDump Releases](https://github.com/MTalon63/GobDump/releases) page (including nightly builds).
+They are `arm64-v8a` builds and need Android 8.0 or newer on a device that can act as a
+USB host (OTG), which is what lets a dongle or a USRP be plugged in at all.
 
 Do keep in mind that while pretty much all features perfectly function on Android, there may be some limitations (either due to the hardware) in some places. For example, not all SDR Devices can be used.
 Supported SDR devices are :
 
-- RTL-SDR
+- RTL-SDR, including the Blog V3, V4 and V4L
 - Airspy
 - AirspyHF
+- HydraSDR
 - LimeSDR Mini
 - HackRF
+- USRP
+- PlutoSDR
+
+#### PlutoSDR over the network
+
+PlutoSDR (and compatible AD936x devices such as PlutoPlus, AntSDR and LibreSDR) can be used
+over a network link instead of USB. Direct USB mode is preferred where it's available - it
+needs no network gadget or DHCP setup and works like any other USB SDR. When you do use a
+network link from the Android app, two things to know:
+
+- **Network/Ethernet adapter:** Android only brings an Ethernet interface up via DHCP, so the
+  link needs a DHCP server. A direct phone-to-Pluto cable has none, so in practice you run a
+  DHCP server on the Pluto itself.
+- **"PlutoSDR IP over USB":** the Pluto's USB network gadget must be set to **NCM** or **ECM** mode. In
+  RNDIS mode the interface is not exposed to the app. The Pluto then presents a USB-Ethernet
+  interface that is reached through the network (IP) path, not as a USB SDR.
+
+In both cases, pick the `PlutoSDR IP` source entry and set the address (default `192.168.2.1`),
+plus the port if the device uses a non-default iiod port.
 
 ### Docker
 

@@ -1,4 +1,6 @@
 #include "recorder.h"
+#include "../settings.h"
+#include "common/tracking/scheduler/rdas_filler.h"
 #include "common/utils.h"
 #include "common/widgets/frequency_input.h"
 #include "common/widgets/stepped_slider.h"
@@ -9,6 +11,7 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_stdlib.h"
 #include "logger.h"
+#include <algorithm>
 #include <math.h>
 
 #include "main_ui.h"
@@ -20,6 +23,12 @@
 
 namespace satdump
 {
+    static std::atomic<bool> sdr_refresh_requested{false};
+
+    void request_sdr_refresh() { sdr_refresh_requested.store(true); }
+
+    bool take_sdr_refresh_request() { return sdr_refresh_requested.exchange(false); }
+
     RecorderApplication::RecorderApplication(nlohmann::json cli_set) : handlers::Handler(), pipeline_selector(true)
     {
         automated_live_output_dir = satdump_cfg.main_cfg["satdump_directories"]["live_processing_autogen"]["value"].get<bool>();
@@ -87,18 +96,28 @@ namespace satdump
             }
         }
 
-        // If no source has been opened yet, open the first possible one
-        for (int i = 0; sdr_select_id == -1 && i < (int)sources.size(); i++)
+        // If no source has been opened yet, open the first possible one. Synthetic manual entries
+        // (PlutoSDR IP / RTL-TCP / ...) are skipped, and a real detected device is preferred over the
+        // File Source; the File Source is only used as a last resort (pass 1). A previously saved
+        // last-used source -- including the File Source -- is honoured above and never reaches here.
+        for (int pass = 0; pass < 2 && sdr_select_id == -1; pass++)
         {
-            try
+            for (int i = 0; sdr_select_id == -1 && i < (int)sources.size(); i++)
             {
-                source_ptr = dsp::getSourceFromDescriptor(sources[i]);
-                source_ptr->open();
-                sdr_select_id = i;
-            }
-            catch (std::runtime_error &e)
-            {
-                logger->error(e.what());
+                if (!sources[i].auto_select_ok)
+                    continue;
+                if (pass == 0 && sources[i].source_type == "file")
+                    continue; // prefer a real device; fall back to the File Source only if nothing else opens
+                try
+                {
+                    source_ptr = dsp::getSourceFromDescriptor(sources[i]);
+                    source_ptr->open();
+                    sdr_select_id = i;
+                }
+                catch (std::runtime_error &e)
+                {
+                    logger->error(e.what());
+                }
             }
         }
 
@@ -130,7 +149,7 @@ namespace satdump
         splitter->add_output("live");
 
         fft = std::make_shared<dsp::FFTPanBlock>(splitter->output_stream);
-        fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+        apply_fft_settings();
         fft->avg_num = 10;
         fft->start();
 
@@ -148,9 +167,17 @@ namespace satdump
         if (!cfg.is_null())
             deserialize_config(cfg);
 
+        // Keep the combo in step with the block's actual size. With no saved config these two used
+        // to disagree (the combo showed 524288 while fft_size was 8192), and since the rate handler
+        // re-derives fft_size from the combo, the first rate edit silently applied the largest and
+        // most expensive size without the user ever selecting it.
+        for (int i = 0; i < (int)fft_sizes_lut.size(); i++)
+            if (fft_sizes_lut[i] == fft_size)
+                selected_fft_size = i;
+
         file_sink->set_output_sample_type(baseband_format);
-        fft_plot->set_size(fft_size);
-        waterfall_plot->set_size(fft_size);
+        fft_plot->set_size(fft->get_fft_size());
+        waterfall_plot->set_size(fft->get_fft_size());
         waterfall_plot->set_rate(fft_rate, waterfall_rate);
 
         // Attempt to apply provided CLI settings
@@ -173,7 +200,7 @@ namespace satdump
             if (cli_settings.contains("engage_autotrack") && cli_settings["engage_autotrack"].get<bool>())
             {
                 tracking_started_cli = true;
-                try_init_tracking_widget();
+                try_init_tracking_widget(cli_set);
             }
         }
 
@@ -193,6 +220,7 @@ namespace satdump
                 start_processing();
             }));
         event_handler_ids.push_back(eventBus->register_handler<RecorderStopProcessingEvent>([this](const RecorderStopProcessingEvent &) { stop_processing(); }));
+        event_handler_ids.push_back(eventBus->register_handler<events::RDASFillerEvent>([this](const events::RDASFillerEvent &evt) { rdas_filler_detected.store(evt.filler); }));
 
         event_handler_ids.push_back(eventBus->register_handler<RecorderSetFFTSettingsEvent>(
             [this](const RecorderSetFFTSettingsEvent &evt)
@@ -211,10 +239,8 @@ namespace satdump
                         fft_rate = evt.fft_rate;
                     if (evt.waterfall_rate != -1)
                         waterfall_rate = evt.waterfall_rate;
-                    fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+                    apply_fft_settings();
                     waterfall_plot->set_rate(fft_rate, waterfall_rate);
-                    waterfall_plot->set_size(fft_size);
-                    fft_plot->set_size(fft_size);
                     for (int i = 0; i < (int)fft_sizes_lut.size(); i++)
                         if (fft_sizes_lut[i] == fft_size)
                             selected_fft_size = i;
@@ -224,6 +250,11 @@ namespace satdump
 
     RecorderApplication::~RecorderApplication()
     {
+        // A probe or open may still be in flight (it can be sitting in a permission
+        // dialog); joining is required, otherwise the thread outlives the object.
+        if (sdr_worker.joinable())
+            sdr_worker.join();
+
         for (uint64_t id : event_handler_ids)
             eventBus->unregister_handler(id);
         event_handler_ids.clear();
@@ -254,8 +285,173 @@ namespace satdump
             delete constellation_debug;
     }
 
+    // Runs the blocking part of enumeration on a worker, so a slow USB probe (or a
+    // permission dialog waiting for the user) never stalls the frame loop.
+    void RecorderApplication::start_sdr_probe()
+    {
+        if (sdr_worker_state.load() != 0)
+        {
+            // Do not drop it: on Android the refresh that follows a USB permission grant lands
+            // while the probe that popped the dialog is still in flight, and losing it leaves
+            // the device that just became usable out of the list until the user refreshes again.
+            sdr_probe_pending = true;
+            return;
+        }
+
+        if (sdr_worker.joinable())
+            sdr_worker.join();
+
+        sdr_worker_state = 1;
+        sdr_worker = std::thread([this]() {
+            try
+            {
+                auto probed = dsp::getAllAvailableSources();
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_sources = std::move(probed);
+                sdr_worker_error.clear();
+            }
+            catch (std::exception &e)
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_error = e.what();
+            }
+            sdr_worker_state = 2;
+        });
+    }
+
+    void RecorderApplication::start_sdr_open(int id)
+    {
+        if (sdr_worker_state.load() != 0 || id < 0 || id >= (int)sources.size())
+            return;
+
+        if (sdr_worker.joinable())
+            sdr_worker.join();
+
+        const dsp::SourceDescriptor descriptor = sources[id];
+        sdr_worker_state = 3;
+        sdr_worker = std::thread([this, descriptor]() {
+            try
+            {
+                auto opened = getSourceFromDescriptor(descriptor);
+                opened->open();
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_source = opened;
+                sdr_worker_name = descriptor.name;
+                sdr_worker_error.clear();
+            }
+            catch (std::runtime_error &e)
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                sdr_worker_source.reset();
+                sdr_worker_error = e.what();
+            }
+            sdr_worker_state = 4;
+        });
+    }
+
+    // Picks up a finished probe or open on the UI thread and applies it.
+    void RecorderApplication::poll_sdr_worker()
+    {
+        const int state = sdr_worker_state.load();
+
+        if (state == 2)
+        {
+            std::vector<dsp::SourceDescriptor> probed;
+            std::string err;
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                probed = std::move(sdr_worker_sources);
+                err = sdr_worker_error;
+            }
+            if (sdr_worker.joinable())
+                sdr_worker.join();
+            sdr_worker_state = 0;
+
+            if (!err.empty())
+            {
+                logger->error("Could not enumerate SDRs: %s", err.c_str());
+                return;
+            }
+
+            sources = std::move(probed);
+
+            sdr_select_string.clear();
+            for (dsp::SourceDescriptor src : sources)
+            {
+                logger->debug("Device " + src.name);
+                sdr_select_string += src.name + '\0';
+            }
+
+            // Re-select the SDR last used so a hot-plug refresh keeps the user's device.
+            auto dcfg = db->get_user_json("recorder_sdr_settings");
+            if (sdr_wanted_name.empty() && dcfg.contains("last_used_sdr"))
+                sdr_wanted_name = dcfg["last_used_sdr"].get<std::string>();
+
+            // UHD only reports a B2xx once the FX3 firmware has been loaded, so the board is
+            // missing from the first enumeration and turns up in a later one, under the same
+            // name. Keep the wanted name rather than settling for whatever sits at index 0 -
+            // that fallback is what made a first open land on "File Source" and load no FPGA.
+            if (!sdr_wanted_name.empty())
+                for (int i = 0; i < (int)sources.size(); i++)
+                    if (sources[i].name == sdr_wanted_name)
+                        sdr_select_id = i;
+
+            while (sdr_select_id >= (int)sources.size())
+                sdr_select_id--;
+            if (sdr_select_id < 0 && !sources.empty())
+                sdr_select_id = 0;
+
+            // The selection does not fire the combo's change event, so nothing would open
+            // it - and opening is what loads the firmware and FPGA image. Re-open whenever
+            // the selection is not the device that is already open, which also covers the
+            // board appearing a few seconds after the first enumeration.
+            sdr_auto_open_pending = !sources.empty() && sources[sdr_select_id].name != sdr_opened_name;
+
+            // A probe was asked for while this one was running - run it now, so a device that
+            // appeared during the previous enumeration is picked up without a manual refresh.
+            if (sdr_probe_pending)
+            {
+                sdr_probe_pending = false;
+                start_sdr_probe();
+            }
+        }
+        else if (state == 4)
+        {
+            std::shared_ptr<dsp::DSPSampleSource> opened;
+            std::string err;
+            {
+                std::lock_guard<std::mutex> lock(sdr_worker_mtx);
+                opened = std::move(sdr_worker_source);
+                err = sdr_worker_error;
+            }
+            if (sdr_worker.joinable())
+                sdr_worker.join();
+            sdr_worker_state = 0;
+
+            if (!opened)
+            {
+                sdr_error.set_message(style::theme.red, _("Could not open device!"));
+                logger->error("Could not open device! %s", err.c_str());
+                return;
+            }
+
+            sdr_opened_name = sdr_worker_name;
+            source_ptr = std::move(opened);
+            set_frequency(frequency_hz);
+            try_load_sdr_settings();
+        }
+    }
+
     void RecorderApplication::drawMenu()
     {
+        poll_sdr_worker();
+
+        if (sdr_auto_open_pending && !source_ptr && sdr_worker_state.load() == 0)
+        {
+            sdr_auto_open_pending = false;
+            start_sdr_open(sdr_select_id);
+        }
+
         bool assume_started = is_started;
         if (ImGui::CollapsingHeader(_("Source"), tracking_started_cli ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen))
         {
@@ -264,56 +460,18 @@ namespace satdump
                 style::beginDisabled();
             if (ImGui::Combo("##Source", &sdr_select_id, sdr_select_string.c_str()))
             {
-                // Try to open a device, if it doesn't work, we re-open a device we can
-                try
-                {
-                    source_ptr.reset();
-                    source_ptr = getSourceFromDescriptor(sources[sdr_select_id]);
-                    source_ptr->open();
-                }
-                catch (std::runtime_error &e)
-                {
-                    logger->error("Could not open device! %s", e.what());
-
-                    for (int i = 0; i < (int)sources.size(); i++)
-                    {
-                        try
-                        {
-                            source_ptr.reset();
-                            source_ptr = dsp::getSourceFromDescriptor(sources[i]);
-                            source_ptr->open();
-                            sdr_select_id = i;
-                            break;
-                        }
-                        catch (std::runtime_error &e)
-                        {
-                            logger->error(e.what());
-                        }
-                    }
-                }
-
-                set_frequency(frequency_hz);
-                try_load_sdr_settings();
+                sdr_wanted_name = (sdr_select_id >= 0 && sdr_select_id < (int)sources.size()) ? sources[sdr_select_id].name : "";
+                // Opening has to happen off the frame loop: it talks to the hardware, and
+                // on Android libusb blocks in a USB permission dialog until it is answered.
+                start_sdr_open(sdr_select_id);
             }
             ImGui::SameLine();
-            if (ImGui::Button(u8" \uead2 "))
+            // Refresh on button press, or when the Android USB-permission callback flagged it (the
+            // one-shot flag is cleared here via exchange, so it triggers exactly once).
+            if (ImGui::Button(u8" \uead2 ") || (!assume_started && take_sdr_refresh_request()))
             {
-                sources = dsp::getAllAvailableSources();
-
-                sdr_select_string.clear();
-                for (dsp::SourceDescriptor src : sources)
-                {
-                    logger->debug("Device " + src.name);
-                    sdr_select_string += src.name + '\0';
-                }
-
-                while (sdr_select_id >= (int)sources.size())
-                    sdr_select_id--;
-
-                source_ptr = getSourceFromDescriptor(sources[sdr_select_id]);
-                source_ptr->open();
-                set_frequency(frequency_hz);
-                try_load_sdr_settings();
+                // Same reason: enumeration probes every plugin and blocks on the hardware.
+                start_sdr_probe();
             }
             /*
             if (ImGui::IsItemHovered())
@@ -373,38 +531,49 @@ namespace satdump
 
         if (ImGui::CollapsingHeader(_("FFT"), tracking_started_cli ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen))
         {
-            if (ImGui::Combo(_("FFT Size"), &selected_fft_size,
-                             "524288\0"
-                             "262144\0"
-                             "131072\0"
-                             "65536\0"
-                             "32768\0"
-                             "16384\0"
-                             "8192\0"
-                             "4096\0"
-                             "2048\0"
-                             "1024\0"))
+            // An FFT larger than the per-line window is pure zero padding: beyond rbuffer_rate the
+            // input buffer is never written, so FFTW transforms zeros. It costs proportionally more
+            // CPU for no extra resolution, and picking it by accident is what makes a 30 fps / 7.5 MSPS
+            // setup stutter. So show the cost in the list itself, before it can be selected.
+            const uint64_t cur_samplerate = get_samplerate();
+            const int cur_window = (cur_samplerate > 0 && fft_rate > 0) ? (int)(cur_samplerate / fft_rate) : 0;
+
+            std::string fft_size_items;
+            for (int s : fft_sizes_lut)
+            {
+                char entry[64];
+                // 15% headroom: at 7.5 MSPS / 30 fps the window is 250000, so 262144 is only 5%
+                // padded and labelling it "x1.0" would be noise, while 524288 (x2.1) is not.
+                if (cur_window > 0 && (double)s / cur_window >= 1.15)
+                    snprintf(entry, sizeof(entry), "%d  (padded x%.1f)", s, (double)s / cur_window);
+                else
+                    snprintf(entry, sizeof(entry), "%d", s);
+                fft_size_items += entry;
+                fft_size_items += '\0';
+            }
+
+            if (ImGui::Combo(_("FFT Size"), &selected_fft_size, fft_size_items.c_str()))
             {
                 fft_size = fft_sizes_lut[selected_fft_size];
 
-                fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
-                fft_plot->set_size(fft_size);
-                waterfall_plot->set_size(fft_size);
+                apply_fft_settings();
 
-                logger->info("Set FFT size to %d", fft_size);
+                logger->info("Set FFT size to %d", fft->get_fft_size());
             }
+
             int old_rate = fft_rate;
-            if (ImGui::InputInt(_("FFT Rate"), &fft_rate))
+            ImGui::InputInt(_("FFT Rate"), &fft_rate);
+            if (fft_rate <= 0)
+                fft_rate = old_rate;
+            // set_fft_settings tears down and reallocates the whole transform while holding fft_mutex,
+            // so applying it per keystroke made typing a rate freeze the UI for seconds at large sizes.
+            // Apply once the edit is committed instead.
+            else if (ImGui::IsItemDeactivatedAfterEdit())
             {
-                if (fft_rate <= 0)
-                    fft_rate = old_rate;
-                else
-                {
-                    fft_size = fft_sizes_lut[selected_fft_size];
-                    fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
-                    waterfall_plot->set_rate(fft_rate, waterfall_rate);
-                    logger->info("Set FFT rate to %d", fft_rate);
-                }
+                fft_size = fft_sizes_lut[selected_fft_size];
+                apply_fft_settings();
+                waterfall_plot->set_rate(fft_rate, waterfall_rate);
+                logger->info("Set FFT rate to %d", fft_rate);
             }
             if (ImGui::IsItemDeactivatedAfterEdit() && fft_rate < waterfall_rate)
             {
@@ -426,7 +595,7 @@ namespace satdump
             if (ImGui::IsItemDeactivatedAfterEdit() && waterfall_rate > fft_rate)
             {
                 fft_rate = waterfall_rate;
-                fft->set_fft_settings(fft_size, get_samplerate(), fft_rate);
+                apply_fft_settings();
                 waterfall_plot->set_rate(fft_rate, waterfall_rate);
                 logger->info("Set FFT rate to %d", fft_rate);
             }
@@ -544,6 +713,82 @@ namespace satdump
                 ImGui::Text(_("Size : %.2f MB"), file_written / 1e6);
             else
                 ImGui::Text(_("Size : %.2f GB"), file_written / 1e9);
+
+            // Write rate: instant (smoothed over UI frames) and average since recording started.
+            // Both, because they fail differently - a dying disk keeps a good average while the
+            // instant rate collapses, and a driver backlog shows a big instant burst with a
+            // lagging average. The file size alone shows neither. Advanced mode only: this is
+            // diagnostic detail rather than something the panel needs to show everyone.
+            if (!is_recording)
+            {
+                write_rate_start_time = 0.0;
+                write_rate_now = 0;
+                write_rate_avg_shown = 0;
+                write_rate_avg_time = 0;
+            }
+            else if (satdump::settings::advanced_mode)
+            {
+                double now_t = ImGui::GetTime();
+                if (write_rate_start_time == 0.0)
+                {
+                    write_rate_start_time = now_t;
+                    write_rate_start_bytes = file_written;
+                    write_rate_last_time = now_t;
+                    write_rate_last_bytes = file_written;
+                    write_rate_now = 0;
+                    write_rate_avg_shown = 0;
+                    write_rate_avg_time = now_t;
+                }
+
+                double dt = now_t - write_rate_last_time;
+                if (dt >= 0.1)
+                {
+                    float instant = (file_written - write_rate_last_bytes) / dt;
+                    // Light smoothing so the number is readable, but still reacts within ~1 frame.
+                    write_rate_now = write_rate_now * 0.6f + instant * 0.4f;
+                    write_rate_last_time = now_t;
+                    write_rate_last_bytes = file_written;
+                }
+
+                double total_dt = now_t - write_rate_start_time;
+
+                // Cumulative average on a 1 Hz refresh: per-frame it churns far faster than it can
+                // be read (a single block over a sub-second denominator swings it wildly).
+                if (now_t - write_rate_avg_time >= 1.0)
+                {
+                    write_rate_avg_shown = (file_written - write_rate_start_bytes) / total_dt;
+                    write_rate_avg_time = now_t;
+                }
+
+                // Hold the average back for the first couple of seconds, before that it is noise.
+                if (total_dt >= 2.0)
+                    ImGui::Text(_("Write : %.2f MB/s (avg %.2f MB/s)"), write_rate_now / 1e6, write_rate_avg_shown / 1e6);
+                else
+                    ImGui::Text(_("Write : %.2f MB/s"), write_rate_now / 1e6);
+
+                // What the selected format should sustain at the current samplerate, so the
+                // difference between "disk is slower than the radio" and "all is well" is obvious.
+                double expected_rate = 0;
+                switch (baseband_format)
+                {
+                case dsp::CF_32:
+                case dsp::CS_32:
+                    expected_rate = 8.0 * get_samplerate();
+                    break;
+                case dsp::CS_16:
+                case dsp::WAV_16:
+                    expected_rate = 4.0 * get_samplerate();
+                    break;
+                case dsp::CS_8:
+                case dsp::CU_8:
+                    expected_rate = 2.0 * get_samplerate();
+                    break;
+                default:
+                    break;
+                }
+                if (expected_rate > 0)
+                    ImGui::Text(_("Expected: %.2f MB/s"), expected_rate / 1e6);
+            }
 
             ImGui::Text(_("Free Space: %.2f GB"), estimated_available / pow(1024, 3));
 
@@ -707,6 +952,13 @@ namespace satdump
 
     void RecorderApplication::drawContents(ImVec2 win_size)
     {
+        if (rdas_filler_detected.exchange(false))
+        {
+            logger->warn("RDAS filler detected; stopping pass early");
+            stop_processing();
+            stop_recording();
+        }
+
         float right_width = win_size.x;
         float wf_size = win_size.y;
         float left_width = ImGui::GetCursorPosX();
@@ -743,32 +995,49 @@ namespace satdump
         {
             ImGui::BeginChild("RecorderFFT", {right_width, wf_size}, false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             {
-                // Fix for "could not allocate waterfall memory"
-                if (waterfall_ratio > 0.9)
-                    waterfall_ratio = 0.9;
+                waterfall_ratio = std::clamp(waterfall_ratio, 0.15f, 0.85f);
 
-                float fft_height = wf_size * (show_waterfall ? waterfall_ratio : 1.0);
-                float wf_height = wf_size * (1 - waterfall_ratio) + 15 * ui_scale;
+                float wf_height = std::max(1.0f, wf_size * (1.0f - waterfall_ratio) + 15 * ui_scale);
                 float wfft_widht = right_width - 9 * ui_scale;
 #ifdef __ANDROID__
                 int offset = 8;
 #else
                 int offset = 30;
 #endif
-                // ImGui::SetNextWindowSizeConstraints(ImVec2((right_width + offset * ui_scale), 50), ImVec2((right_width + offset * ui_scale), wf_size));
-                //                   ImGui::SetNextWindowSize(ImVec2((right_width + offset * ui_scale), show_waterfall ? waterfall_ratio * wf_size : wf_size));
-                ImGui::SetCursorScreenPos(ImVec2(left_width + 8, 25 * ui_scale));
-                if (ImGui::BeginChild("#fft", ImVec2((right_width + offset * ui_scale), (show_waterfall ? waterfall_ratio * wf_size : wf_size)), ImGuiChildFlags_ResizeY, //
+                // Keep #fft and waterfall horizontally aligned across all ui_scale factors
+                float target_fft_win_h = show_waterfall ? waterfall_ratio * wf_size : wf_size;
+                // Refit when the panel height changes (resize/orientation), and when Show Waterfall
+                // toggles. Keying off the toggle rather than target_fft_win_h matters: during a
+                // ResizeY drag the ratio changes every frame, so comparing heights would call
+                // SetNextWindowSize continuously and cut the drag short (seen on Android touch).
+                if (std::abs(wf_size - last_wf_size) > 1.0f || show_waterfall != last_show_waterfall)
+                {
+                    // Update ImGui's cached ResizeY window height when orientation or panel height changes
+                    ImGui::SetNextWindowSize(ImVec2(right_width + offset * ui_scale, target_fft_win_h));
+                    last_wf_size = wf_size;
+                    last_show_waterfall = show_waterfall;
+                }
+                // Stop the ResizeY drag at the same ratio the plot and waterfall are laid out with.
+                // Without this the child keeps growing past the clamp while the plot stays at 85%,
+                // leaving a gap between the two.
+                if (show_waterfall)
+                    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0.15f * wf_size), ImVec2(FLT_MAX, 0.85f * wf_size));
+                ImGui::SetCursorScreenPos(ImVec2(left_width + 8 * ui_scale, 25 * ui_scale));
+                if (ImGui::BeginChild("#fft", ImVec2((right_width + offset * ui_scale), target_fft_win_h), ImGuiChildFlags_ResizeY,
                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_NoScrollbar |
                                           ImGuiWindowFlags_NoScrollWithMouse))
                 {
-                    fft_plot->draw({float(wfft_widht), fft_height});
-                    if (show_waterfall) // && ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-                        waterfall_ratio = ImGui::GetWindowHeight() / wf_size;
+                    float fft_plot_x = ImGui::GetCursorScreenPos().x;
+                    // Fill whatever height the child actually has, rather than recomputing it from
+                    // waterfall_ratio: if the two ever disagree the plot would leave a gap.
+                    float fft_draw_h = std::max(1.0f, ImGui::GetContentRegionAvail().y);
+                    fft_plot->draw({float(wfft_widht), fft_draw_h});
+                    if (show_waterfall && ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+                        waterfall_ratio = std::clamp(ImGui::GetWindowHeight() / wf_size, 0.15f, 0.85f);
                     if (ImGui::IsWindowHovered())
                     {
                         ImVec2 mouse_pos = ImGui::GetMousePos();
-                        float ratio = (mouse_pos.x - left_width - 16 * ui_scale) / (right_width - 9 * ui_scale) - 0.5;
+                        float ratio = (mouse_pos.x - fft_plot_x) / float(wfft_widht) - 0.5f;
                         ImGui::SetTooltip(
                             "%s",
                             ((ratio >= 0 ? "" : "- ") + format_notated(abs(ratio) * get_samplerate(), "Hz\n") + format_notated(source_ptr->get_frequency() + ratio * get_samplerate(), "Hz")).c_str());
@@ -789,11 +1058,12 @@ namespace satdump
 
         if (vfo_list.size() > 0)
         {
+            const std::string focus_tab = takeFocusTab();
             if (ImGui::BeginTabBar("VFO TabBar", ImGuiTabBarFlags_None))
             {
                 if (is_processing)
                 {
-                    if (ImGui::BeginTabItem(_("Live Processing")))
+                    if (ImGui::BeginTabItem(_("Live Processing"), nullptr, focus_tab == "##live" ? ImGuiTabItemFlags_SetSelected : 0))
                     {
                         float y_pos = ImGui::GetCursorPosY(); //+ 35 * ui_scale;
                         float live_width = recorder_size_x + 16 * ui_scale;
@@ -826,7 +1096,7 @@ namespace satdump
                 vfos_mtx.lock();
                 for (auto &vfo : vfo_list)
                 {
-                    if (ImGui::BeginTabItem(vfo.name.c_str()))
+                    if (ImGui::BeginTabItem(vfo.name.c_str(), nullptr, vfo.id == focus_tab ? ImGuiTabItemFlags_SetSelected : 0))
                     {
                         if (vfo.selected_pipeline.id != "")
                         {

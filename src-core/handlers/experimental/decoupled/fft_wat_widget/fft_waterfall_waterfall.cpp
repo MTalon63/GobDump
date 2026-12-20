@@ -68,10 +68,10 @@ namespace satdump
                 set_waterfall_size(wsize);
 
             waterfall_mtx.lock();
-            if ((waterfall_i++ % waterfall_i_mod) == 0)
+            waterfall_acc += waterfall_step;
+            if (waterfall_acc >= 1.0f)
             {
-                if (waterfall_i * 5e6 == waterfall_i_mod)
-                    waterfall_i = 0;
+                waterfall_acc -= 1.0f;
 
                 memmove(&waterfall_raw_img_buffer[waterfall_curr_width * 1], &waterfall_raw_img_buffer[waterfall_curr_width * 0],
                         waterfall_curr_width * (waterfall_curr_height - 1) * sizeof(uint32_t));
@@ -109,10 +109,12 @@ namespace satdump
             waterfall_mtx.lock();
             if (output_rate <= 0)
                 output_rate = 1;
-            waterfall_i_mod = input_rate / output_rate;
-            if (waterfall_i_mod <= 0)
-                waterfall_i_mod = 1;
-            waterfall_i = 0;
+            if (input_rate <= 0)
+                input_rate = 1;
+            waterfall_step = (float)output_rate / (float)input_rate;
+            if (waterfall_step > 1.0f)
+                waterfall_step = 1.0f; // cannot scroll faster than lines arrive
+            waterfall_acc = 1.0f;
             waterfall_mtx.unlock();
         }
 

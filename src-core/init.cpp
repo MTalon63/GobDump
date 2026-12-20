@@ -7,7 +7,10 @@
 #include <cstdlib>
 #include "init.h"
 
+#include <algorithm>
+
 #include "core/config.h"
+#include "core/crashdump.h"
 #include "core/plugin.h"
 #include "core/resources.h"
 #include "db/kepler/kepler_handler.h"
@@ -106,6 +109,8 @@ namespace satdump
 
     void initSatDump(bool is_gui)
     {
+        initCrashDump();
+
 #if ENABLE_I18N
         initLanguage();
 #endif
@@ -220,9 +225,15 @@ namespace satdump
             if (satdump_cfg.main_cfg["advanced_settings"].contains("default_buffer_size"))
             {
                 int new_sz = satdump_cfg.main_cfg["advanced_settings"]["default_buffer_size"].get<int>();
-                dsp::STREAM_BUFFER_SIZE = new_sz;
-                dsp::RING_BUF_SZ = new_sz;
-                logger->warn(_("DSP Buffer size was changed to %d"), new_sz);
+                // A value outside this range either overflows every buffer on the very
+                // first read or makes the DSP chains starve, and it is only applied
+                // here, before any buffer is allocated.
+                const int clamped = std::clamp(new_sz, 16384, 33554432);
+                if (clamped != new_sz)
+                    logger->warn(_("DSP Buffer size %d is out of range, using %d instead"), new_sz, clamped);
+                dsp::STREAM_BUFFER_SIZE = clamped;
+                dsp::RING_BUF_SZ = clamped;
+                logger->warn(_("DSP Buffer size was changed to %d"), clamped);
             }
         }
         dsp::lockDefaultBufferSize(); // Buffers get allocated past this point

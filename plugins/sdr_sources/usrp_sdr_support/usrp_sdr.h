@@ -1,13 +1,17 @@
 #pragma once
 
 #include "common/dsp_source_sink/dsp_sample_source.h"
+#include "common/rimgui.h"
+#include "common/widgets/double_list.h"
+#include "logger.h"
+#include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <uhd.h>
 #include <uhd/device.hpp>
 #include <uhd/usrp/multi_usrp.hpp>
-#include "logger.h"
-#include "common/rimgui.h"
-#include <thread>
-#include "common/widgets/double_list.h"
 
 class USRPSource : public dsp::DSPSampleSource
 {
@@ -16,16 +20,45 @@ protected:
 
     uhd::usrp::multi_usrp::sptr usrp_device;
     uhd::rx_streamer::sptr usrp_streamer;
+
+    // Board status: RFIC die temperature and RSSI, read from the RX channel actually in use and
+    // polled by a worker thread that keeps its own reference to the device, so it can never outlive
+    // the streaming path. Advanced mode only - nothing is polled while the readout is off screen.
+    // Sensors are discovered by name, since which ones exist is a board property rather than
+    // something we can assume.
+    struct StatusState
+    {
+        std::mutex mutex;
+        std::string board;
+        bool has_temp = false, has_rssi = false;
+        float temp_c = 0, rssi_db = 0;
+        std::string temp_unit, rssi_unit; // as reported by UHD, shown verbatim
+        std::string error;
+        bool error_logged = false;
+        bool logged_once = false;
+        std::atomic<bool> enabled{false}, stop{false}, done{false};
+        std::condition_variable cv;
+    };
+    std::shared_ptr<StatusState> status_state;
+    std::thread status_thread;
+    void start_status_worker(uhd::usrp::multi_usrp::sptr dev, int chan);
+    void stop_status_worker();
     uhd::gain_range_t gain_range;
 
     bool use_device_rates = false;
+    // The 61.44 Msps stock limit belongs to the AD9361-based B2xx boards only (B200, B210,
+    // B200mini, B205mini). B3xx, X- and N-series boards run their master clock above it as
+    // shipped, so neither the cap nor the overclock switch applies to them.
+    bool is_b2xx = false;
 
     satdump::widgets::DoubleList samplerate_widget;
 
     std::string channel_option_str;
     std::vector<std::string> usrp_antennas;
     std::string antenna_option_str;
-    int selected_bit_depth = 1;
+    int selected_bit_depth = 2;
+    int selected_clock_source = 0;
+    std::string clock_source = "internal";
 
     int channel = 0;
     int antenna = 0;
@@ -38,27 +71,39 @@ protected:
     void open_channel();
 
     std::thread work_thread;
-    bool thread_should_run = false;
+    std::atomic<bool> thread_should_run{false};
+    std::atomic<bool> device_lost{false};
     void mainThread()
     {
         uhd::rx_metadata_t meta;
 
         int buffer_size = std::min<int>(samplerate_widget.get_value() / 250, dsp::STREAM_BUFFER_SIZE);
+        logger->trace("USRP Buffer size %d", buffer_size);
 
         while (thread_should_run)
         {
-            int cnt = usrp_streamer->recv(output_stream->writeBuf, buffer_size, meta, 1.0);
-            if (cnt > 0)
-                output_stream->swap(cnt);
-            if (meta.error_code != meta.ERROR_CODE_NONE)
-                logger->error("USRP Stream error %s", meta.strerror().c_str());
+            try
+            {
+                int cnt = usrp_streamer->recv(output_stream->writeBuf, buffer_size, meta, 1.0);
+                if (cnt > 0)
+                    output_stream->swap(cnt);
+                if (meta.error_code != meta.ERROR_CODE_NONE && meta.error_code != meta.ERROR_CODE_TIMEOUT)
+                    logger->error("USRP Stream error %s", meta.strerror().c_str());
+            }
+            catch (const std::exception &e)
+            {
+                logger->error("USRP stream stopped: %s", e.what());
+                device_lost = true;
+                break;
+            }
         }
+
+        if (output_stream)
+            output_stream->stopWriter();
     }
 
 public:
-    USRPSource(dsp::SourceDescriptor source) : DSPSampleSource(source), samplerate_widget("Samplerate")
-    {
-    }
+    USRPSource(dsp::SourceDescriptor source) : DSPSampleSource(source), samplerate_widget("Samplerate") {}
 
     ~USRPSource()
     {

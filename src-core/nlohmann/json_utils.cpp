@@ -1,5 +1,7 @@
 #include "json.hpp"
 #include <fstream>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 
 nlohmann::ordered_json loadJsonFile(std::string path)
@@ -16,11 +18,48 @@ nlohmann::ordered_json loadJsonFile(std::string path)
     return j;
 }
 
-void saveJsonFile(std::string path, nlohmann::ordered_json j)
+// Writes via a temporary file and renames it into place. Writing the target directly means a crash,
+// a full disk or a sync client locking the file leaves a TRUNCATED json behind - and because
+// loadJsonFile() throws on a parse error, the next start would then refuse to launch instead of
+// simply loading defaults. Returns false on failure so callers can stop claiming success.
+//
+// The temporary name is unique per call. A fixed "<path>.tmp" let two GobDump instances saving the
+// same file at once trample each other's partial writes, which is reachable here because a headless
+// autotrack run and the GUI can both hold the config open.
+bool saveJsonFile(std::string path, nlohmann::ordered_json j)
 {
-    std::ofstream ostream(path);
-    ostream << j.dump(4);
-    ostream.close();
+    static std::atomic<uint64_t> write_counter{0};
+    const uint64_t stamp = (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
+
+    std::string tmp_path = path + "." + std::to_string(stamp) + "_" +
+                           std::to_string(write_counter.fetch_add(1)) + ".tmp";
+
+    {
+        std::ofstream ostream(tmp_path, std::ios::trunc);
+        if (!ostream.is_open())
+            return false;
+
+        ostream << j.dump(4);
+        ostream.flush();
+        if (!ostream.good())
+        {
+            ostream.close();
+            std::error_code ec;
+            std::filesystem::remove(tmp_path, ec);
+            return false;
+        }
+        ostream.close();
+    }
+
+    std::error_code ec;
+    std::filesystem::rename(tmp_path, path, ec);
+    if (ec)
+    {
+        std::filesystem::remove(tmp_path, ec);
+        return false;
+    }
+
+    return true;
 }
 
 void saveCborFile(std::string path, nlohmann::ordered_json j)

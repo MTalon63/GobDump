@@ -2,6 +2,7 @@
 set -e
 
 OUTPUT_DIR=$PWD/output
+DEPS_DIR=$PWD
 
 # Utils
 get_cmake_command() {
@@ -62,7 +63,8 @@ build_fftw3() {
     cd fftw3
     mkdir build
     cd build
-    cmake $(get_cmake_command $1) -DCMAKE_INSTALL_PREFIX=$OUTPUT_DIR/$1 -DBUILD_SHARED_LIBS=OFF -DENABLE_FLOAT=ON ..
+    # FFTW 3.3.10 asks for cmake_minimum_required(VERSION 3.0), which CMake 4.x refuses
+    cmake $(get_cmake_command $1) -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX=$OUTPUT_DIR/$1 -DBUILD_SHARED_LIBS=OFF -DENABLE_FLOAT=ON ..
     make -j$(nproc) install
     cd ..
     rm -rf build
@@ -251,3 +253,153 @@ build_hdf5 arm64-v8a
 build_hdf5 x86
 build_hdf5 x86_64
 rm -rf hdf5
+
+# LibUSB (static, for UHD; the app builds its own copy but UHD needs one to link against)
+# $2 is the source tree, $3 the directory holding config.h (upstream keeps the Android one
+# in android/). The vendored tree at android/deps/libusb is left alone: it is the app's
+# copy and carries a JNI shim that must not end up in UHD's static library.
+build_libusb() {
+    ABI=$1
+    SRC=${2:-libusb}
+    CFG=${3:-$SRC}
+    LIBSRC=$SRC/libusb
+    echo "--- LibUSB $ABI from $LIBSRC"
+    case "$ABI" in
+        arm64-v8a) TRIPLE=aarch64-linux-android ;;
+        armeabi-v7a) TRIPLE=armv7a-linux-androideabi ;;
+        x86) TRIPLE=i686-linux-android ;;
+        x86_64) TRIPLE=x86_64-linux-android ;;
+    esac
+    NDK_BIN=$ANDROID_HOME/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64
+    OBJ_DIR=libusb-obj-$ABI
+    rm -rf $OBJ_DIR && mkdir -p $OBJ_DIR
+    # Explicit list: upstream's tree also holds the backends of every other OS.
+    for f in $LIBSRC/core.c $LIBSRC/descriptor.c $LIBSRC/hotplug.c $LIBSRC/io.c \
+             $LIBSRC/strerror.c $LIBSRC/sync.c \
+             $LIBSRC/os/events_posix.c $LIBSRC/os/threads_posix.c \
+             $LIBSRC/os/linux_netlink.c $LIBSRC/os/linux_usbfs.c; do
+        $NDK_BIN/bin/${TRIPLE}24-clang --sysroot=$NDK_BIN/sysroot -fPIC -O2 \
+            -I$LIBSRC -I$CFG -I$ANDROID_HOME/ndk/25.2.9519653/sources/android/native_app_glue \
+            -c $f -o $OBJ_DIR/$(basename $f).o
+    done
+    $NDK_BIN/bin/llvm-ar rcs $OUTPUT_DIR/$ABI/lib/libusb.a $OBJ_DIR/*.o
+    rm -rf $OBJ_DIR
+}
+
+# Boost, for UHD (arm64-v8a only)
+build_boost() {
+    echo "--- Boost $1"
+    cd boost
+    ./bootstrap.sh --with-libraries=thread,system,chrono,date_time,filesystem,program_options,serialization > /dev/null
+    NDK_BIN=$ANDROID_HOME/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64
+    cat > user-config.jam <<EOF
+using clang : : $NDK_BIN/bin/aarch64-linux-android24-clang++
+  : <compileflags>--sysroot=$NDK_BIN/sysroot <compileflags>-fPIC <compileflags>-std=c++17 <compileflags>-DANDROID ;
+EOF
+    ./b2 -j$(nproc) --user-config=user-config.jam toolset=clang target-os=android \
+        binary-format=elf abi=aapcs architecture=arm address-model=64 \
+        threading=multi link=static runtime-link=static variant=release \
+        --with-thread --with-chrono --with-date_time --with-filesystem \
+        --with-program_options --with-serialization --with-system \
+        --prefix=$OUTPUT_DIR/$1 install > /dev/null
+    cd ..
+}
+
+# UHD, for USRP/B2xx support (arm64-v8a only). Patched for Android, see
+# patches/uhd-android.patch. Boost must be built first.
+build_uhd() {
+    echo "--- UHD $1 ($2)"
+    # Everything happens in a subshell so the caller's working directory survives, whatever path
+    # the source tree lives at (UHD_OC_SRC can be anywhere on disk).
+    (
+        cd "$2"
+        mkdir -p build
+        cd build
+        # bionic has no wordexp/gethostid and libc++ needs explicit includes; the patch
+        # in patches/ takes care of that, plus Boost::system which Boost's CMake config
+        # no longer implies.
+        PYTHONPATH=$PYTHONPATH:/usr/lib/python3/dist-packages cmake $(get_cmake_command $1) \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
+            -DCMAKE_DISABLE_FIND_PACKAGE_pybind11=ON \
+            -DCMAKE_PREFIX_PATH=$OUTPUT_DIR/$1 \
+            -DBoost_DIR=$OUTPUT_DIR/$1/lib/cmake/Boost-1.86.0 \
+            -DBoost_USE_STATIC_LIBS=ON -DBoost_USE_STATIC_RUNTIME=ON \
+            -DLIBUSB_INCLUDE_DIR=$UHD_LIBUSB_INCLUDE_DIR \
+            -DLIBUSB_LIBRARIES=$OUTPUT_DIR/$1/lib/libusb.a \
+            -DENABLE_USB=ON -DENABLE_B200=ON -DENABLE_STATIC_LIBS=ON \
+            -DENABLE_TESTS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_PYTHON_API=OFF \
+            -DENABLE_UTILS=OFF -DENABLE_DOXYGEN=OFF -DENABLE_MANUAL=OFF ../host
+        ninja -j$(nproc) uhd_static
+        # 'ninja install' tries to link the utilities, which fails on Android (-lpthread);
+        # the app only needs the headers and the static library.
+        cp -r ../host/include/* $OUTPUT_DIR/$1/include/
+        # version.hpp and config.hpp are generated during the build. UHD's own config.h
+        # must NOT be installed here: the shared include directory is on the compiler's
+        # include path for every dep, and libusb's '#include <config.h>' would pick it up
+        # instead of its own.
+        cp -r include/uhd/* $OUTPUT_DIR/$1/include/uhd/
+        cp lib/libuhd.a $OUTPUT_DIR/$1/lib/
+    )
+    rm -rf "$2/build"
+}
+
+# USRP support (arm64-v8a only): libusb and Boost are prerequisites for UHD.
+# Clone upstream into its own directory - android/deps/libusb already holds the app's
+# vendored copy, so cloning over it fails - and use upstream's android/config.h.
+# UHD compiles against the upstream header; android/deps/libusb is the app's own 1.0.24
+# copy, and its libiio usb.c still uses ZERO_SIZED_ARRAY (gone in 1.0.27). So keep the two
+# out of each other's way: no header goes into the shared output include directory, and UHD
+# is pointed at the source tree instead. libusb-src survives until UHD is built.
+rm -rf libusb-src
+git clone https://github.com/libusb/libusb --depth 1 -b v1.0.27 libusb-src
+build_libusb arm64-v8a libusb-src libusb-src/android
+UHD_LIBUSB_INCLUDE_DIR=$PWD/libusb-src/libusb
+
+wget -q https://archives.boost.io/release/1.86.0/source/boost_1_86_0.tar.bz2
+tar -xjf boost_1_86_0.tar.bz2 && mv boost_1_86_0 boost
+build_boost arm64-v8a
+rm -rf boost boost_1_86_0.tar.bz2
+
+# uhd-oc: the B210 overclocking fork (sample rates up to 122.88 MSPS, FIR and RX
+# timing fixes above 100 MSPS). Based on UHD 4.9, so it takes its own patch set.
+#
+# Set UHD_OC_SRC to build against an existing checkout instead of cloning, e.g. a local port
+# carrying the same changes on a newer UHD base. The checkout is expected to have the bionic and
+# hotplug changes already applied; nothing is patched in that case.
+# Patches live in <repo>/patches; resolve them from the script, not from whichever
+# directory we happen to be in (uhd-oc/ sits two levels below it, not above).
+PATCH_DIR=$(cd "$(dirname "$0")/../../patches" && pwd)
+
+if [ -n "$UHD_OC_SRC" ]; then
+    echo "Using uhd-oc from $UHD_OC_SRC"
+    UHD_OC_DIR="$UHD_OC_SRC"
+    REMOVE_UHD_OC=0
+else
+    # Pinned to the commit this was developed against: the fork is one author's branch and the
+    # patches below are line-sensitive. Best effort - a server that refuses to serve the object
+    # must not break the build, so it falls back to the branch head with a warning.
+    UHD_OC_COMMIT=83d6440eaefbc5546057e0af57b30cc9be778ae6
+    git clone https://github.com/MothMaux/uhd-oc --depth 1
+    if [ "$(git -C uhd-oc rev-parse HEAD)" != "$UHD_OC_COMMIT" ]; then
+        git -C uhd-oc fetch --depth 1 origin "$UHD_OC_COMMIT" \
+            && git -C uhd-oc checkout -q "$UHD_OC_COMMIT" \
+            || echo "WARNING: could not check out uhd-oc $UHD_OC_COMMIT, building the branch head instead"
+    fi
+    # Two patches: the bionic fixes (wordexp/gethostid/Boost::system) and the B200 hotplug set,
+    # which applies to 4.9 as well - without it an unplugged board takes the process down.
+    git -C uhd-oc apply --ignore-whitespace -p1 "$PATCH_DIR/uhd-android-4.9.patch"
+    git -C uhd-oc apply --ignore-whitespace -p1 "$PATCH_DIR/uhd-4.10-b200-hotplug.patch"
+    UHD_OC_DIR=uhd-oc
+    REMOVE_UHD_OC=1
+fi
+
+build_uhd arm64-v8a "$UHD_OC_DIR"
+rm -rf libusb-src
+
+if [ "$REMOVE_UHD_OC" = "1" ]; then
+    rm -rf uhd-oc
+fi

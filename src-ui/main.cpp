@@ -10,6 +10,7 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_filedrop.h"
 #include "imgui/imgui_image.h"
+#include "utils/http.h"
 #include "init.h"
 #include "loader/loader.h"
 #include "logger.h"
@@ -292,6 +293,10 @@ int main(int argc, char *argv[])
                 runs++;
             }
         });
+
+    // Any request still in flight must give up now: exitMainUI() waits for the scheduler thread,
+    // which is otherwise blocked inside curl, and the watchdog above then kills the process.
+    satdump::http_abort_requests.store(true);
 
     satdump::exitMainUI();
 

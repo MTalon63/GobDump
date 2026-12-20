@@ -62,7 +62,11 @@ namespace dsp
 
             if (d_got_input && input_stream.use_count())
                 input_stream->stopReader();
-            // output_stream->stopWriter();
+            // The worker can be blocked in output_stream->swap() when the block that reads
+            // this stream has already exited (for example after an SDR reconnect). Waking the
+            // writer makes swap() return false so the thread can be joined instead of hanging.
+            if (output_stream)
+                output_stream->stopWriter();
 
             if (d_thread.joinable())
                 d_thread.join();

@@ -5,6 +5,8 @@
  * @brief HTTP Get/Post functions and others
  */
 
+#include "dll_export.h"
+#include <atomic>
 #include <string>
 
 namespace satdump
@@ -27,6 +29,10 @@ namespace satdump
      * for Curl, this can be used a handler to write
      * incoming data into said string.
      */
+    // Set during shutdown: any request in flight aborts within milliseconds instead of holding the
+    // exiting thread for up to the connection timeout. Cancelled requests report failure.
+    SATDUMP_DLL extern std::atomic<bool> http_abort_requests;
+
     size_t curl_write_std_string(void *contents, size_t size, size_t nmemb, std::string *s);
 
     /**
@@ -38,7 +44,10 @@ namespace satdump
      * @param result HTTP response, as a string
      * @param added_header optional additional headers
      * @param progress optional progress float pointer
-     * @return 0 on 2xx/non-HTTP, 1 otherwise; check before parsing.
+     * @return 0 on success, 1 on a failure worth retrying (transport error, 408/429),
+     *         2 on a permanent failure (4xx) where retrying only makes things worse,
+     *         3 on a server error (5xx): stop querying entirely for a while rather than retry.
+     *         Treat anything non-zero as failure; do not parse result.
      */
     int perform_http_request(std::string url, std::string &result, std::string added_header = "", float *progress = nullptr);
 

@@ -20,6 +20,8 @@ namespace satdump
     {
         namespace ccsds
         {
+            struct NadirCcsdsEngine;
+
             /*
             This decoder is meant to decode convolutional r=2 k=7 codes
             concatenated with Reed-Solomon parity bits. This soft of FEC
@@ -164,12 +166,24 @@ namespace satdump
                 int d_active_rate_idx = 0;            // pool index currently feeding the deframer
                 std::string viterbi_rate_str;         // display name of the active rate
 
+                // OQPSK one-symbol-shifted pairing
+                const bool d_oqpsk_shift;
+                std::vector<ViterbiSlot> d_shift_pool;
+                uint8_t *viterbi_out_shift = nullptr;
+                int8_t *soft_buffer_shift = nullptr;
+                uint8_t *frame_buffer_shift = nullptr;
+                int8_t last_shift_i = 0;
+                float viterbi_shift_ber = 0;
+                int viterbi_shift_lock = 0;
+                bool d_shift_selected = false;
+
                 // Non-owning alias into d_rate_pool[d_active_rate_idx].out, updated every iteration
                 uint8_t *viterbi_out = nullptr;
                 int8_t *soft_buffer;
                 uint8_t *frame_buffer;
 
                 std::shared_ptr<deframing::BPSK_CCSDS_Deframer> deframer;
+                std::shared_ptr<deframing::BPSK_CCSDS_Deframer> deframer_shift;
                 std::shared_ptr<reedsolomon::ReedSolomon> reed_solomon;
 
                 int errors[10] = {0};
@@ -188,10 +202,21 @@ namespace satdump
                 float peak_mer = 0.0f;
                 float avg_mer = 0.0f;
 
+                // Optional NadirStation decoder engine ("decoder_engine": "nadir"). The standard SatDump
+                // path is untouched and remains the default; unsupported parameter combinations fall
+                // back to it with a warning in the constructor.
+                bool d_nadir_decoder = false;
+                bool d_nadir_rescue = true;
+                double d_nadir_rescue_budget = 0.5;
+                int d_nadir_rescue_threads = 0;
+                int d_nadir_miss_limit = 1;
+                std::unique_ptr<NadirCcsdsEngine> nadir_engine;
+
             public:
                 CCSDSConvConcatDecoderModule(std::string input_file, std::string output_file_hint, nlohmann::json parameters);
                 ~CCSDSConvConcatDecoderModule();
                 void process();
+                void processNadir();
                 void drawUI(bool window);
 
                 nlohmann::json getModuleStats();

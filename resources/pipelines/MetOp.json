@@ -94,5 +94,103 @@
                 "module": "metop_instruments"
             }
         }
+    },
+    "metop_ahrpt_nadir": {
+        "name": "MetOp AHRPT (Nadir engine)",
+        "live": [
+            1,
+            2
+        ],
+        "frequencies": [
+            [
+                "Main",
+                1701300000.0
+            ]
+        ],
+        "parameters": {
+            "samplerate": {
+                "value": 6000000.0
+            },
+            "write_hpt": {
+                "type": "bool",
+                "value": false,
+                "name": "Generate .HPT",
+                "description": "Generate a .hpt file to load into HRPT Reader for processing."
+            },
+            "ignore_integrated_tle": {
+                "type": "bool",
+                "value": false,
+                "name": "Ignore Integrated TLE",
+                "description": "This is normally NOT needed or recommended, but if \nEUMETSAT admin messages are broken, this may be required."
+            }
+        },
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "qpsk",
+                    "symbolrate": 2333333,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.003,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "metop_ahrpt_decoder",
+                "parameters": {
+                    "viterbi_outsync_after": 10,
+                    "viterbi_ber_thresold": 0.28
+                }
+            },
+            "products": {
+                "module": "metop_instruments"
+            }
+        }
+    },
+    "metop_dump_nadir": {
+        "name": "MetOp X-Band Dump (Nadir engine)",
+        "frequencies": [
+            [
+                "Main",
+                7800000000.0
+            ]
+        ],
+        "parameters": {
+            "samplerate": {
+                "value": 45000000.0
+            },
+            "write_hpt": {
+                "type": "bool",
+                "value": false,
+                "name": "Generate .HPT",
+                "description": "Generate a .hpt file to load into HRPT Reader for processing."
+            },
+            "ignore_integrated_tle": {
+                "type": "bool",
+                "value": false,
+                "name": "Ignore Integrated TLE",
+                "description": "This is normally NOT needed or recommended, but if \nEUMETSAT admin messages are broken, this may be required."
+            }
+        },
+        "work": {
+            "baseband": {},
+            "soft": {
+                "module": "psk_demod",
+                "parameters": {
+                    "constellation": "qpsk",
+                    "symbolrate": 35000000.0,
+                    "rrc_alpha": 0.5,
+                    "pll_bw": 0.03,
+                    "demod_engine": "nadir"
+                }
+            },
+            "cadu": {
+                "module": "metop_dump_decoder"
+            },
+            "products": {
+                "module": "metop_instruments"
+            }
+        }
     }
 }

@@ -51,7 +51,7 @@ jobs:
               id: msys2-deps
               with:
                   path: msys2-deps
-                  key: msys2-deps-ucrt64-${{ hashFiles('windows/Setup-MSYS2.sh') }}
+                  key: msys2-deps-ucrt64-v3-${{ hashFiles('windows/Setup-MSYS2.sh') }}
 
             - name: Install dependencies
               run: ./windows/Setup-MSYS2.sh
@@ -105,7 +105,7 @@ jobs:
               id: win-deps-x64
               with:
                   path: windows/deps
-                  key: win-deps-x64-${{ hashFiles('windows/build_deps.ps1') }}
+                  key: win-deps-x64-${{ hashFiles('windows/build_deps.ps1', 'windows/patches/*.patch', 'patches/*.patch', 'deps-versions.env') }}
 
             - name: Set up Python 3.13
               if: steps.win-deps-x64.outputs.cache-hit != 'true'
@@ -203,7 +203,7 @@ jobs:
               id: win-deps-arm64
               with:
                   path: windows/deps
-                  key: win-deps-arm64-${{ hashFiles('windows/build_deps.ps1') }}
+                  key: win-deps-arm64-${{ hashFiles('windows/build_deps.ps1', 'windows/patches/*.patch', 'patches/*.patch', 'deps-versions.env') }}
 
             - name: Set up Python 3.13
               if: steps.win-deps-arm64.outputs.cache-hit != 'true'
@@ -381,7 +381,20 @@ jobs:
               run: sudo apt update
 
             - name: Install dependencies
-              run: sudo apt install -y libdbus-1-dev libcurl4-openssl-dev libglfw3-dev libfftw3-dev libvolk2-dev build-essential cmake pkgconf libjpeg-dev libpng-dev libtiff-dev libairspy-dev libairspyhf-dev libhackrf-dev librtlsdr-dev libomp-dev libnng-dev libiio-dev libzstd-dev libad9361-dev libbladerf-dev libuhd-dev liblimesuite-dev ocl-icd-opencl-dev libjemalloc-dev portaudio19-dev libhdf5-dev ninja-build
+              run: sudo apt install -y libdbus-1-dev libcurl4-openssl-dev libglfw3-dev libfftw3-dev libvolk2-dev build-essential cmake pkgconf libjpeg-dev libpng-dev libtiff-dev libairspy-dev libairspyhf-dev libhackrf-dev librtlsdr-dev libsecret-1-dev libomp-dev libnng-dev libiio-dev libzstd-dev libad9361-dev libbladerf-dev libuhd-dev liblimesuite-dev ocl-icd-opencl-dev libjemalloc-dev portaudio19-dev libhdf5-dev ninja-build
+
+            - name: Install UHD build dependencies
+              run: sudo apt install -y libboost-all-dev libusb-1.0-0-dev python3-mako
+
+            - name: Cache patched UHD
+              uses: actions/cache@v4
+              with:
+                path: deps
+                key: linux-uhd-410-${{ github.job }}-${{ hashFiles('patches/uhd-4.10-b200-hotplug.patch', 'linux/build_deps.sh', 'deps-versions.env') }}
+
+            - name: Build patched UHD
+              run: bash ./linux/build_deps.sh
+
 
             - name: Build GLFW 3.4 with X11 + Wayland for AppImage
               shell: bash
@@ -411,7 +424,19 @@ jobs:
               # Note the current convention is to use the -S and -B options here to specify source
               # and build directories, but this is only available with CMake 3.13 and higher.
               # The CMake binaries on the Github Actions machines are (as of this writing) 3.12
-              run: cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DCMAKE_INSTALL_PREFIX=/usr -G Ninja
+              run: |
+                  cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DCMAKE_INSTALL_PREFIX=/usr -G Ninja \
+                    -DPLUGIN_CLUSTER=ON \
+                    -DPLUGIN_DMSP=ON \
+                    -DPLUGIN_DSCOVR=ON \
+                    -DPLUGIN_EARTHCARE=ON \
+                    -DPLUGIN_GCOM=ON \
+                    -DPLUGIN_GK2A=ON \
+                    -DPLUGIN_GEONETCAST=ON \
+                    -DPLUGIN_HIMAWARI=ON \
+                    -DPLUGIN_INSAT=ON \
+                    -DPLUGIN_METEOSAT=ON \
+                    -DPLUGIN_TUBSAT=ON
 
             - name: Build
               working-directory: ${{runner.workspace}}/build
@@ -511,7 +536,20 @@ jobs:
               run: sudo apt update
 
             - name: Install dependencies
-              run: sudo apt install -y libdbus-1-dev libcurl4-openssl-dev libglfw3-dev libfftw3-dev libvolk-dev build-essential cmake pkgconf libjpeg-dev libpng-dev libtiff-dev libairspy-dev libairspyhf-dev libhackrf-dev librtlsdr-dev libomp-dev libnng-dev libiio-dev libzstd-dev libad9361-dev libbladerf-dev libuhd-dev liblimesuite-dev ocl-icd-opencl-dev libjemalloc-dev portaudio19-dev libhdf5-dev ninja-build
+              run: sudo apt install -y libdbus-1-dev libcurl4-openssl-dev libglfw3-dev libfftw3-dev libvolk-dev build-essential cmake pkgconf libjpeg-dev libpng-dev libtiff-dev libairspy-dev libairspyhf-dev libhackrf-dev librtlsdr-dev libsecret-1-dev libomp-dev libnng-dev libiio-dev libzstd-dev libad9361-dev libbladerf-dev libuhd-dev liblimesuite-dev ocl-icd-opencl-dev libjemalloc-dev portaudio19-dev libhdf5-dev ninja-build
+
+            - name: Install UHD build dependencies
+              run: sudo apt install -y libboost-all-dev libusb-1.0-0-dev python3-mako
+
+            - name: Cache patched UHD
+              uses: actions/cache@v4
+              with:
+                path: deps
+                key: linux-uhd-410-${{ github.job }}-${{ hashFiles('patches/uhd-4.10-b200-hotplug.patch', 'linux/build_deps.sh', 'deps-versions.env') }}
+
+            - name: Build patched UHD
+              run: bash ./linux/build_deps.sh
+
 
             - name: Create Build Environment
               # Some projects don't allow in-source building, so create a separate build directory
@@ -526,7 +564,19 @@ jobs:
               # Note the current convention is to use the -S and -B options here to specify source
               # and build directories, but this is only available with CMake 3.13 and higher.
               # The CMake binaries on the Github Actions machines are (as of this writing) 3.12
-              run: cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DCMAKE_INSTALL_PREFIX=/usr -G Ninja
+              run: |
+                  cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DCMAKE_INSTALL_PREFIX=/usr -G Ninja \
+                    -DPLUGIN_CLUSTER=ON \
+                    -DPLUGIN_DMSP=ON \
+                    -DPLUGIN_DSCOVR=ON \
+                    -DPLUGIN_EARTHCARE=ON \
+                    -DPLUGIN_GCOM=ON \
+                    -DPLUGIN_GK2A=ON \
+                    -DPLUGIN_GEONETCAST=ON \
+                    -DPLUGIN_HIMAWARI=ON \
+                    -DPLUGIN_INSAT=ON \
+                    -DPLUGIN_METEOSAT=ON \
+                    -DPLUGIN_TUBSAT=ON
 
             - name: Build
               working-directory: ${{runner.workspace}}/build
@@ -549,51 +599,101 @@ jobs:
         # well on Windows or Mac.  You can convert this to a matrix build if you need
         # cross-platform coverage.
         # See: https://docs.github.com/en/free-pro-team@latest/actions/learn-github-actions/managing-complex-workflows#using-a-build-matrix
+        # Ubuntu's older SONAMEs (notably libvolk.so.2.5 and libtiff.so.5)
+        # are not available on current Raspberry Pi OS/Debian systems.
         runs-on: ubuntu-22.04-arm
+        container: debian:trixie
 
         steps:
             - uses: actions/checkout@v4
 
-
-            - name: Update repositories
-              run: sudo apt update
-
             - name: Install dependencies
-              run: sudo apt install -y libdbus-1-dev libcurl4-openssl-dev libglfw3-dev libfftw3-dev libvolk2-dev build-essential cmake pkgconf libjpeg-dev libpng-dev libtiff-dev libairspy-dev libairspyhf-dev libhackrf-dev librtlsdr-dev libomp-dev libnng-dev libiio-dev libzstd-dev libad9361-dev libbladerf-dev libuhd-dev liblimesuite-dev ocl-icd-opencl-dev libjemalloc-dev portaudio19-dev libhdf5-dev libsqlite3-dev ninja-build
+              run: |
+                  apt-get update
+                  apt-get install -y ca-certificates git build-essential cmake pkgconf ninja-build file \
+                    libdbus-1-dev libcurl4-openssl-dev libglfw3-dev libfftw3-dev libvolk-dev \
+                    libjpeg-dev libpng-dev libtiff-dev libairspy-dev libairspyhf-dev \
+                    libhackrf-dev librtlsdr-dev libsecret-1-dev libomp-dev libnng-dev libiio-dev libzstd-dev \
+                    libad9361-dev libbladerf-dev libuhd-dev liblimesuite-dev ocl-icd-opencl-dev \
+                    libjemalloc-dev portaudio19-dev libhdf5-dev libsqlite3-dev
+
+            - name: Install UHD build dependencies
+              run: apt-get install -y libboost-all-dev libusb-1.0-0-dev python3-mako
+
+            - name: Cache patched UHD
+              uses: actions/cache@v4
+              with:
+                path: deps
+                key: linux-uhd-410-${{ github.job }}-${{ hashFiles('patches/uhd-4.10-b200-hotplug.patch', 'linux/build_deps.sh', 'deps-versions.env') }}
+
+            - name: Build patched UHD
+              run: bash ./linux/build_deps.sh
+
 
             - name: Delete build dir
-              run: rm -rf ${{runner.workspace}}/build
+              run: rm -rf build
 
             - name: Create Build Environment
               # Some projects don't allow in-source building, so create a separate build directory
               # We'll use this as our working directory for all subsequent commands
-              run: cmake -E make_directory ${{runner.workspace}}/build
+              run: cmake -E make_directory build
 
             - name: Configure CMake
               # Use a bash shell so we can use the same syntax for environment variable
               # access regardless of the host operating system
               shell: bash
-              working-directory: ${{runner.workspace}}/build
+              working-directory: build
               # Note the current convention is to use the -S and -B options here to specify source
               # and build directories, but this is only available with CMake 3.13 and higher.
               # The CMake binaries on the Github Actions machines are (as of this writing) 3.12
-              run: cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE -G Ninja
+              run: |
+                  cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE -G Ninja \
+                    -DPLUGIN_CLUSTER=ON \
+                    -DPLUGIN_DMSP=ON \
+                    -DPLUGIN_DSCOVR=ON \
+                    -DPLUGIN_EARTHCARE=ON \
+                    -DPLUGIN_GCOM=ON \
+                    -DPLUGIN_GK2A=ON \
+                    -DPLUGIN_GEONETCAST=ON \
+                    -DPLUGIN_HIMAWARI=ON \
+                    -DPLUGIN_INSAT=ON \
+                    -DPLUGIN_METEOSAT=ON \
+                    -DPLUGIN_TUBSAT=ON
 
             - name: Build
-              working-directory: ${{runner.workspace}}/build
+              working-directory: build
               shell: bash
               run: ninja
 
             - name: Package
-              working-directory: ${{runner.workspace}}/build
+              working-directory: build
               shell: bash
               run: ninja package
+
+            - name: Verify Debian package
+              working-directory: build
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  deb=$(find . -maxdepth 1 -name '*.deb' -print -quit)
+                  test -n "$deb"
+                  dpkg-deb --info "$deb"
+                  dpkg-deb --extract "$deb" /tmp/gobdump-package
+                  for binary in gobdump gobdump-ui satdump_sdr_server; do
+                    if test -x "/tmp/gobdump-package/usr/bin/$binary"; then
+                      if ldd "/tmp/gobdump-package/usr/bin/$binary" | grep -q 'not found'; then
+                        echo "Unresolved shared library in $binary" >&2
+                        ldd "/tmp/gobdump-package/usr/bin/$binary" >&2
+                        exit 1
+                      fi
+                    fi
+                  done
 
             - name: Upload ZIP
               uses: actions/upload-artifact@v4
               with:
                   name: GobDump-Pi64-Latest
-                  path: ${{runner.workspace}}/build/*.deb
+                  path: build/*.deb
 
     build_macos_intel:
         runs-on: macos-15-intel
@@ -601,6 +701,10 @@ jobs:
         env:
             CCACHE_DIR: ${{ github.workspace }}/.ccache
             CCACHE_MAXSIZE: 4G
+            # Homebrew dropped Intel bottles in Aug 2026; keep the tap local and pinned below.
+            HOMEBREW_NO_AUTO_UPDATE: "1"
+            HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+            HOMEBREW_NO_INSTALL_FROM_API: "1"
 
         steps:
             - uses: actions/checkout@v4
@@ -609,11 +713,20 @@ jobs:
             - name: Select Xcode version
               run: sudo xcode-select -s '/Applications/Xcode_16.2.app/Contents/Developer'
 
+            - name: Pin Homebrew core before Intel bottles were dropped
+              run: |
+                if ! brew tap | grep -qx 'homebrew/core'; then
+                  brew tap homebrew/core
+                fi
+                core="$(brew --repo homebrew/core)"
+                git -C "$core" fetch --depth=1 origin a266bdb1c14eb67d7d91ec78d3d458467faf377a
+                git -C "$core" checkout --detach FETCH_HEAD
+
             - name: Install brew dependencies
               # These are preinstalled in the GitHub runners, cause needless warnings to appear
               # Add these back if these ever become missing for some reason
               # sqlite3 libtool autoconf libjpeg-turbo libtiff libusb libpng zstd
-              run: brew install ccache ninja dylibbundler automake meson orc libxml2 zlib portaudio boost nng volk libomp glfw3 fftw libxml2 portaudio jemalloc nng armadillo hdf5 protobuf grpc pkg-config
+              run: brew install --force-bottle ccache ninja dylibbundler automake meson orc libxml2 zlib portaudio boost volk libomp glfw fftw libxml2 portaudio jemalloc armadillo hdf5 protobuf grpc pkg-config cpptrace
 
             - name: Create Build Environment
               # Some projects don't allow in-source building, so create a separate build directory
@@ -625,13 +738,19 @@ jobs:
               id: macos-deps-intel
               with:
                   path: deps
-                  key: macos-deps-intel-${{ hashFiles('macOS/build_deps.sh') }}
+                  key: macos-deps-intel-${{ hashFiles('macOS/build_deps.sh', 'patches/*.patch', 'deps-versions.env') }}
 
             - name: Build dependencies
               if: steps.macos-deps-intel.outputs.cache-hit != 'true'
               working-directory: ${{runner.workspace}}/build
               shell: bash
               run: $GITHUB_WORKSPACE/macOS/build_deps.sh
+
+            - name: Build NNG 1.x
+              working-directory: ${{runner.workspace}}/build
+              shell: bash
+              # Homebrew's nng is 2.x and no longer ships the 1.x protocol headers.
+              run: bash $GITHUB_WORKSPACE/macOS/build_nng.sh
 
             - name: Cache compiler objects
               uses: actions/cache@v4
@@ -645,7 +764,8 @@ jobs:
               # Note the current convention is to use the -S and -B options here to specify source
               # and build directories, but this is only available with CMake 3.13 and higher.
               # The CMake binaries on the Github Actions machines are (as of this writing) 3.12
-              run: cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DBUNDLING_MODE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -G Ninja
+              # NNG 2.x (Homebrew) dropped the 1.x protocol headers; link the deps/ 1.x build.
+              run: cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DBUNDLING_MODE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DNNG_LIBRARY="$GITHUB_WORKSPACE/deps/lib/libnng.dylib" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -G Ninja
 
             - name: Build
               working-directory: ${{runner.workspace}}/build
@@ -687,7 +807,7 @@ jobs:
             - name: Install brew dependencies
               # These are preinstalled in the GitHub runners, cause needless warnings to appear
               # Add these back if these ever become missing for some reason
-              run: brew install ccache ninja dylibbundler libtool autoconf automake meson orc libxml2 zlib portaudio boost nng volk libomp glfw3 fftw libxml2 portaudio jemalloc nng armadillo hdf5 protobuf grpc pkg-config
+              run: brew install ccache ninja dylibbundler libtool autoconf automake meson orc libxml2 zlib portaudio boost volk libomp glfw fftw libxml2 portaudio jemalloc armadillo hdf5 protobuf grpc pkg-config cpptrace
 
             - name: Create Build Environment
               # Some projects don't allow in-source building, so create a separate build directory
@@ -699,13 +819,19 @@ jobs:
               id: macos-deps-silicon
               with:
                   path: deps
-                  key: macos-deps-silicon-${{ hashFiles('macOS/build_deps.sh') }}
+                  key: macos-deps-silicon-${{ hashFiles('macOS/build_deps.sh', 'patches/*.patch', 'deps-versions.env') }}
 
             - name: Build dependencies
               if: steps.macos-deps-silicon.outputs.cache-hit != 'true'
               working-directory: ${{runner.workspace}}/build
               shell: bash
               run: $GITHUB_WORKSPACE/macOS/build_deps.sh
+
+            - name: Build NNG 1.x
+              working-directory: ${{runner.workspace}}/build
+              shell: bash
+              # Homebrew's nng is 2.x and no longer ships the 1.x protocol headers.
+              run: bash $GITHUB_WORKSPACE/macOS/build_nng.sh
 
             - name: Cache compiler objects
               uses: actions/cache@v4
@@ -719,7 +845,8 @@ jobs:
               # Note the current convention is to use the -S and -B options here to specify source
               # and build directories, but this is only available with CMake 3.13 and higher.
               # The CMake binaries on the Github Actions machines are (as of this writing) 3.12
-              run: cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DBUNDLING_MODE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -G Ninja
+              # NNG 2.x (Homebrew) dropped the 1.x protocol headers; link the deps/ 1.x build.
+              run: cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DBUNDLING_MODE=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DNNG_LIBRARY="$GITHUB_WORKSPACE/deps/lib/libnng.dylib" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -G Ninja
 
             - name: Build
               working-directory: ${{runner.workspace}}/build
@@ -762,3 +889,44 @@ jobs:
 
             - name: Update Nightly
               run: gh release upload nightly gobdump_out/* -R ${{github.repository}} --clobber
+
+    # Publish the same artifacts to the GitHub Release whenever a tag is pushed.
+    # The release may already exist (created by hand); we only create it if missing.
+    publish_release:
+        needs: ["build_windows_msys2", "build_windows_x64", "build_windows_arm64", "build_ubuntu_2204", "build_ubuntu_2404", "build_macos_intel", "build_macos_silicon", "build_linux_arm64", "build_android"]
+        runs-on: ubuntu-latest
+        if: startsWith(github.ref, 'refs/tags/')
+
+        steps:
+            - name: Download Artifacts
+              uses: actions/download-artifact@v4
+
+            - name: Install zip
+              run: sudo apt install -y zip
+
+            - name: Prepare release assets
+              run: |
+                  set -euo pipefail
+                  mkdir -p gobdump_out
+                  cp GobDump-Ubuntu-22.04/gobdump*.deb gobdump_out/gobdump_ubuntu_22.04_amd64.deb
+                  cp GobDump-Ubuntu-24.04/gobdump*.deb gobdump_out/gobdump_ubuntu_24.04_amd64.deb
+                  cp GobDump-Pi64-Latest/gobdump*.deb gobdump_out/gobdump_rpi64_latest_arm64.deb
+                  cp GobDump-macOS-Intel/GobDump-macOS-Intel.dmg gobdump_out/
+                  cp GobDump-macOS-Silicon/GobDump-macOS-Silicon.dmg gobdump_out/
+                  cp GobDump-Windows_x64_Installer/GobDump-*.exe gobdump_out/GobDump-Windows_x64_Installer.exe
+                  cp GobDump-Windows_arm64_Installer/GobDump-*.exe gobdump_out/GobDump-Windows_arm64_Installer.exe
+                  cp GobDump-release.apk/app-release-signed.apk gobdump_out/GobDump-Android.apk
+                  cp GobDump-AppImage/*.AppImage gobdump_out/GobDump.AppImage
+                  # MSYS2 portable is intentionally not published to releases or nightly.
+                  (cd GobDump-Windows_x64_Portable && zip -qr ../gobdump_out/GobDump-Windows_x64_Portable.zip .)
+                  (cd GobDump-Windows_arm64_Portable && zip -qr ../gobdump_out/GobDump-Windows_arm64_Portable.zip .)
+
+            - name: Publish release assets
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  if gh release view "${{ github.ref_name }}" -R "${{ github.repository }}" >/dev/null 2>&1; then
+                      gh release upload "${{ github.ref_name }}" gobdump_out/* -R "${{ github.repository }}" --clobber
+                  else
+                      gh release create "${{ github.ref_name }}" -R "${{ github.repository }}" --generate-notes gobdump_out/*
+                  fi

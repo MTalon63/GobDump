@@ -117,7 +117,7 @@ git clone https://github.com/sjinks/sqlite3-cmake --depth 1 -b master sqlite
 cd sqlite
 mkdir build
 cd build
-cmake $cmake_params .. -DBUILD_SHARED_LIBS=ON  -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON
+cmake $cmake_params .. -DBUILD_SHARED_LIBS=ON  -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON -Dsqlite3_ENABLE_THREADSAFE=ON
 ninja install
 cd ../..
 
@@ -185,9 +185,22 @@ cmake $cmake_params .. -DBUILD_SHARED_LIBS=ON
 ninja install
 cd ../..
 
+# BirriaSDR (MT7921AU). POSIX C, built from MTalon63 fork; the ARM64 job has no libusb.
+if(!$is_arm) {
+    git clone -c core.autocrlf=false https://github.com/MTalon63/BirriaSDR --depth 1 -b gobdump-dep
+    cd BirriaSDR
+    mkdir build
+    cd build
+    cmake $cmake_params .. -DBUILD_TESTING=OFF -DBIRRIASDR_SOAPY=OFF -DLIBUSB_INCLUDE_DIR="$output_folder_fwd/include/libusb-1.0" -DLIBUSB_LIBRARY="$output_folder_fwd/lib/usb-1.0.lib"
+    ninja install
+    cd ../..
+}
+
 # Libairspy
-git clone https://github.com/airspy/airspyone_host libairspy --depth 1 -b v1.0.10
+# Stay on v1.0.10: newer libairspy restricts use to the Airspy ecosystem (non-FOSS).
+git clone -c core.autocrlf=false https://github.com/airspy/airspyone_host libairspy --depth 1 -b v1.0.10
 cd libairspy
+Invoke-CheckedNative "git" @("apply", "-p1", "$($PSScriptRoot)/patches/libairspy-v1.0.10-teardown-order.patch")
 mkdir build
 cd build
 cmake $cmake_params ..  -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_POLICY_VERSION_MINIMUM="3.5" -DLIBUSB_INCLUDE_DIR="$output_folder_fwd/include/libusb-1.0" -DTHREADS_PTHREADS_WIN32_LIBRARY="$output_folder_fwd/lib/pthreadVC3.lib"
@@ -206,8 +219,15 @@ if(!$is_arm) {
 }
 
 # RTL-SDR
-git clone https://github.com/rtlsdrblog/rtl-sdr-blog --depth 1 -b master
+# Pinned in deps-versions.env: this fork is tracked by commit rather than by release tag, and
+# an unpinned master would let a release build pick up whatever landed that week. The fork is
+# preferred here because it is what rtl-sdr.com ships for the Blog V4/V4L on Windows.
+$rtlSdrCommit = ((Get-Content "$PSScriptRoot/../deps-versions.env" |
+    Where-Object { $_ -match '^RTL_SDR_COMMIT=' }) -replace '^RTL_SDR_COMMIT=', '').Trim()
+if (-not $rtlSdrCommit) { throw "RTL_SDR_COMMIT is missing from deps-versions.env" }
+git clone https://github.com/rtlsdrblog/rtl-sdr-blog
 cd rtl-sdr-blog
+git -c advice.detachedHead=false checkout $rtlSdrCommit
 mkdir build
 cd build
 cmake $cmake_params .. -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_POLICY_VERSION_MINIMUM="3.5" -DLIBUSB_INCLUDE_DIRS="$output_folder_fwd/include/libusb-1.0" -DLIBUSB_LIBRARIES="$output_folder_fwd/lib/usb-1.0.lib" -DTHREADS_PTHREADS_LIBRARY="$output_folder_fwd/lib/pthreadVC3.lib" -DTHREADS_PTHREADS_INCLUDE_DIR="$output_folder_fwd/include/"
@@ -228,7 +248,7 @@ git clone https://github.com/KhronosGroup/OpenCL-SDK --depth 1 -b v2026.05.29 --
 cd OpenCL-SDK
 mkdir build
 cd build
-cmake $cmake_params .. -DBUILD_SHARED_LIBS=ON
+cmake $cmake_params .. -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DOPENCL_SDK_BUILD_SAMPLES=OFF -DOPENCL_SDK_BUILD_CLINFO=OFF
 ninja install
 cd ../..
 
@@ -331,9 +351,13 @@ ninja install
 cd ../..
 
 if(!$is_arm) {
-    # Boost
-    git clone https://github.com/boostorg/boost --depth 1 -b boost-1.92.0 --recursive
-    cd boost
+    # Boost (official CMake source archive). A recursive git clone fetches 150+ submodules
+    # one by one and fails when any single fetch stalls; the release archive is one download.
+    $boostUrl = "https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.zip"
+    Invoke-CheckedNative "curl" @("-L", "--retry", "5", "--retry-delay", "5", "-o", "boost.zip", $boostUrl)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path (Get-Location) "boost.zip"), (Get-Location).Path)
+    cd boost-1.92.0
     mkdir build
     cd build
     cmake $cmake_params .. -DBUILD_SHARED_LIBS=ON
@@ -350,15 +374,31 @@ if(!$is_arm) {
     ninja install
     cd ../..
 
-    # LIBUHD
-    git clone https://github.com/ettusresearch/uhd --depth 1 -b v4.10.0.0
+    # LIBUHD (uhd-oc: the B210 overclocking fork. Same base as Android, so the "Allow
+    # overclocking" switch behaves identically on every platform.)
+    git clone -c core.autocrlf=false https://github.com/MothMaux/uhd-oc --depth 1 uhd
     cd uhd
+    $uhdOcCommit = "83d6440eaefbc5546057e0af57b30cc9be778ae6"
+    if ((git rev-parse HEAD).Trim() -ne $uhdOcCommit) {
+        Invoke-CheckedNative "git" @("fetch", "--depth", "1", "origin", $uhdOcCommit)
+        git checkout -q $uhdOcCommit
+    }
+    Invoke-CheckedNative "git" @("apply", "--ignore-whitespace", "-p1", "$($PSScriptRoot)/../patches/uhd-4.10-b200-hotplug.patch")
     mkdir build
     cd build
-    cmake $cmake_params ../host -DCMAKE_CXX_FLAGS="/EHsc /FIwinsock2.h" -DCMAKE_POLICY_VERSION_MINIMUM="3.5" -DBUILD_SHARED_LIBS=ON -DENABLE_MAN_PAGES=OFF -DENABLE_MANUAL=OFF -DENABLE_PYTHON_API=OFF -DENABLE_EXAMPLES=OFF -DENABLE_UTILS=OFF -DENABLE_TESTS=OFF 
+    cmake $cmake_params ../host -DCMAKE_CXX_FLAGS="/EHsc /FIwinsock2.h" -DCMAKE_POLICY_VERSION_MINIMUM="3.5" -DCMAKE_POLICY_DEFAULT_CMP0167=NEW -DBOOST_ALL_DYN_LINK=ON -DBUILD_SHARED_LIBS=ON -DENABLE_MAN_PAGES=OFF -DENABLE_MANUAL=OFF -DENABLE_PYTHON_API=OFF -DENABLE_EXAMPLES=OFF -DENABLE_UTILS=OFF -DENABLE_TESTS=OFF 
     ninja install
     cd ../..
 }
+
+# cpptrace
+git clone https://github.com/jeremy-rifkin/cpptrace --depth 1 -b v1.0.4
+cd cpptrace
+mkdir build
+cd build
+cmake $cmake_params .. -DBUILD_SHARED_LIBS=ON
+ninja install
+cd ../..
 
 <#
 # libarmadillo

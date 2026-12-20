@@ -88,10 +88,10 @@ namespace satdump
                 return;
 
             work_mtx.lock();
-            if ((waterfall_i++ % waterfall_i_mod) == 0)
+            waterfall_acc += waterfall_step;
+            if (waterfall_acc >= 1.0f)
             {
-                if (waterfall_i * 5e6 == waterfall_i_mod)
-                    waterfall_i = 0;
+                waterfall_acc -= 1.0f;
 
                 memmove(&raw_img_buffer[curr_width * 1], &raw_img_buffer[curr_width * 0], curr_width * (curr_height - 1) * sizeof(uint32_t));
 
@@ -128,10 +128,15 @@ namespace satdump
             work_mtx.lock();
             if (output_rate <= 0)
                 output_rate = 1;
-            waterfall_i_mod = input_rate / output_rate;
-            if (waterfall_i_mod <= 0)
-                waterfall_i_mod = 1;
-            waterfall_i = 0;
+            if (input_rate <= 0)
+                input_rate = 1;
+
+            // Exact average: draw output_rate lines for every input_rate that arrive. Clamped to one
+            // line per FFT, since a faster scroll rate than the data cannot be shown.
+            waterfall_step = (float)output_rate / (float)input_rate;
+            if (waterfall_step > 1.0f)
+                waterfall_step = 1.0f;
+            waterfall_acc = 1.0f; // draw the next line immediately
             work_mtx.unlock();
         }
 

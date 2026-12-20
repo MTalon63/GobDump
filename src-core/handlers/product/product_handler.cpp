@@ -106,7 +106,25 @@ namespace satdump
             }
         }
 
-        bool has_autogen_preset_for(std::string instrument_name)
+        bool autogen_allows_product(const nlohmann::ordered_json &instrument_cfg, const std::string &product_id)
+        {
+            if (product_id.empty())
+                return true;
+
+            // Optional whitelist: some instruments save several products from one decode and only
+            // some of them are valid composite sources (e.g. MSU-GS saves both detector halves and
+            // their aligned merge, but only the aligned one lines up across channels).
+            if (!instrument_cfg.contains("autogen_products") || !instrument_cfg["autogen_products"].is_array())
+                return true;
+
+            for (auto &product : instrument_cfg["autogen_products"])
+                if (product.is_string() && product.get<std::string>() == product_id)
+                    return true;
+
+            return false;
+        }
+
+        bool has_autogen_preset_for(std::string instrument_name, std::string product_id)
         {
             // Must stay in step with the merge the ProductHandler constructor performs.
             std::string config_path = "instrument_cfgs/" + instrument_name + ".json";
@@ -149,6 +167,9 @@ namespace satdump
                 logger->error("Instrument configuration invalid! %s", e.what());
                 return false;
             }
+
+            if (!autogen_allows_product(cfg, product_id))
+                return false;
 
             if (!cfg.contains("presets") || !cfg["presets"].is_array())
                 return false;
@@ -250,7 +271,10 @@ namespace satdump
                                                               // rgb_presets[select_rgb_presets].first);
             if (product->has_product_timestamp())
                 timevalue = product->get_product_timestamp();
+            std::tm tm_fallback{};
             std::tm *timeReadable = gmtime(&timevalue);
+            if (timeReadable == nullptr) // gmtime fails on an out-of-range time_t
+                timeReadable = &tm_fallback;
 
             std::string instrument_name_upper, product_source_upper, product_name_upper, product_name_abbr;
             instrument_name_upper.resize(product->instrument_name.size());
