@@ -353,9 +353,10 @@ cd ../..
 if(!$is_arm) {
     # Boost (official CMake source archive). A recursive git clone fetches 150+ submodules
     # one by one and fails when any single fetch stalls; the release archive is one download.
-    $boostUrl = "https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.tar.xz"
-    Invoke-CheckedNative "curl" @("-L", "--retry", "5", "--retry-delay", "5", "-o", "boost.tar.xz", $boostUrl)
-    Invoke-CheckedNative "tar" @("-xf", "boost.tar.xz")
+    $boostUrl = "https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.zip"
+    Invoke-CheckedNative "curl" @("-L", "--retry", "5", "--retry-delay", "5", "-o", "boost.zip", $boostUrl)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path (Get-Location) "boost.zip"), (Get-Location).Path)
     cd boost-1.92.0
     mkdir build
     cd build
