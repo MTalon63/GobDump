@@ -1024,11 +1024,36 @@ namespace satdump
             void CCSDSConvConcatDecoderModule::processNadir()
             {
                 std::vector<nadirstation::gk2a::Cadu> frames;
+                std::vector<complex_t> mer_buf;
                 while (should_run())
                 {
                     const size_t got = read_data((uint8_t *)soft_buffer, size_t(d_buffer_size));
                     if (got == 0)
                         break;
+                    {
+                        const int n_syms = d_constellation == dsp::BPSK ? int(got) : int(got / 2);
+                        if (n_syms > 0)
+                        {
+                            if (int(mer_buf.size()) < n_syms)
+                                mer_buf.resize(std::size_t(n_syms));
+                            if (d_constellation == dsp::BPSK)
+                                for (int i = 0; i < n_syms; i++)
+                                    mer_buf[std::size_t(i)] = complex_t(soft_buffer[i] / 127.0f, 0.0f);
+                            else
+                                for (int i = 0; i < n_syms; i++)
+                                    mer_buf[std::size_t(i)] = complex_t(soft_buffer[i * 2] / 127.0f, soft_buffer[i * 2 + 1] / 127.0f);
+                            mer_estimator.update(mer_buf.data(), n_syms);
+                            const float m = mer_estimator.snr();
+                            if (std::isfinite(m))
+                            {
+                                mer_db = m;
+                                if (m > peak_mer) peak_mer = m;
+                                avg_mer = avg_mer * 0.99f + m * 0.01f;
+                                const float lin = std::pow(10.0f, m * 0.1f);
+                                viterbi_ber = 0.5f * std::erfc(std::sqrt(lin * 0.5f));
+                            }
+                        }
+                    }
                     frames.clear();
                     nadir_engine->feed(soft_buffer, int(got), frames);
                     for (auto &c : frames)
@@ -1063,7 +1088,10 @@ namespace satdump
                     const bool locked = nadir_engine->frameLocked();
                     v["deframer_lock"] = locked;
                     v["viterbi_lock"] = locked ? 1 : 0;
-                    v["viterbi_ber"] = 0.0f;
+                    v["viterbi_ber"] = viterbi_ber;
+                    v["mer_db"] = mer_db;
+                    v["peak_mer"] = peak_mer;
+                    v["avg_mer"] = avg_mer;
                     v["viterbi_rate"] = d_conv_type;
                     v["viterbi_state"] = locked ? "SYNCED" : "NOSYNC";
                     v["deframer_state"] = locked ? "SYNCED" : "NOSYNC";
@@ -1256,7 +1284,8 @@ namespace satdump
                     {
                         ImGui::Text("MER     : ");
                         ImGui::SameLine();
-                        if (!any_viterbi_lock)
+                        const bool show_mer = any_viterbi_lock || (d_nadir_decoder && peak_mer > 0.0f);
+                        if (!show_mer)
                             ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "---");
                         else
                             ImGui::TextColored(style::theme.green, "%.2f dB", mer_db);
@@ -1276,7 +1305,7 @@ namespace satdump
                             ImGui::TextColored(style::theme.green, "%.2f dB", avg_mer);
 
                         std::memmove(&mer_history[0], &mer_history[1], (200 - 1) * sizeof(float));
-                        mer_history[200 - 1] = any_viterbi_lock ? mer_db : 0.0f;
+                        mer_history[200 - 1] = show_mer ? mer_db : 0.0f;
 
                         widgets::ThemedPlotLines(style::theme.plot_bg.Value, "##mer", mer_history, IM_ARRAYSIZE(mer_history), 0, "", 0.0f, 30.0f, ImVec2(col_w, 50 * ui_scale));
                     }

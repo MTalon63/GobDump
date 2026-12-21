@@ -269,7 +269,7 @@ namespace satdump
             nlohmann::json PMDemodModule::getModuleStats()
             {
                 nlohmann::json v; // auto v = satdump::pipeline::base::FileStreamToFileStreamModule::getModuleStats();
-                v["progress"] = ((double)progress / (double)filesize);
+                v["progress"] = filesize > 0 ? ((double)progress / (double)filesize) : 0.0;
                 v["snr"] = snr;
                 v["peak_snr"] = peak_snr;
                 v["freq"] = display_freq;
