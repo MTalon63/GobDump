@@ -228,7 +228,11 @@ namespace satdump
                     const float fs = float(d_samplerate);
                     const float rs = float(d_symbolrate);
                     if (is_bpsk)
-                        nadir_psk = std::make_unique<nadirstation::dsp::PskDemod>(fs, rs, d_rrc_alpha, d_loop_bw);
+                    {
+                        nadir_psk = std::make_unique<nadirstation::dsp::PskDemod>();
+                        nadir_psk->setFilterFirst(true);
+                        nadir_psk->configure(fs, rs, d_rrc_alpha, d_loop_bw);
+                    }
                     else
                     {
                         nadir_qpsk = std::make_unique<nadirstation::dsp::QpskDemod>();
@@ -510,7 +514,7 @@ namespace satdump
                 std::vector<std::complex<float>> iq;
                 std::vector<complex_t> cbuf;
                 std::vector<std::complex<float>> symbols;
-                const int chunkMax = d_buffer_size;
+                const int chunkMax = std::min(d_buffer_size, 65536);
                 static_assert(sizeof(complex_t) == sizeof(std::complex<float>), "complex_t layout");
 
                 constexpr float k_sym_pow_ema = 0.01f;
@@ -628,17 +632,23 @@ namespace satdump
                         const std::complex<float> *symData = nullptr;
                         std::size_t symCount = 0;
                         float carrierOffsetHz = 0.0f;
-                        bool asyncJob = false;
+                        bool asyncJob = true;
+                        bool prefilled = false;
+                        std::size_t prefilledSlot = 0;
                         if (is_bpsk)
                         {
-                            iq.resize(std::size_t(m));
-                            std::memcpy(static_cast<void *>(iq.data()), static_cast<const void *>(agc->output_stream->readBuf + off),
-                                        std::size_t(m) * sizeof(complex_t));
-                            auto r = nadir_psk->process(iq);
-                            symbols = std::move(r.symbols);
-                            symData = symbols.data();
-                            symCount = symbols.size();
+                            prefilledSlot = submittedJobs & 1u;
+                            waitBuffer();
+                            std::vector<std::complex<float>> &outSyms = ping[prefilledSlot];
+                            outSyms.clear();
+                            const std::complex<float> *rawIn =
+                                reinterpret_cast<const std::complex<float> *>(agc->output_stream->readBuf + off);
+                            auto r = nadir_psk->processTo(rawIn, std::size_t(m), outSyms);
+                            symCount = r.symbolsViewCount ? r.symbolsViewCount : outSyms.size();
+                            symData = outSyms.data();
                             carrierOffsetHz = r.carrierOffsetHz;
+                            prefilled = true;
+                            asyncJob = true;
                         }
                         else
                         {
@@ -665,9 +675,12 @@ namespace satdump
 
                         if (asyncJob)
                         {
-                            const std::size_t slot = submittedJobs & 1u;
-                            waitBuffer();
-                            ping[slot].assign(symData, symData + symCount);
+                            const std::size_t slot = prefilled ? prefilledSlot : (submittedJobs & 1u);
+                            if (!prefilled)
+                            {
+                                waitBuffer();
+                                ping[slot].assign(symData, symData + symCount);
+                            }
                             Job job{ping[slot].data(), dat_size, carrierOffsetHz};
                             {
                                 std::lock_guard<std::mutex> lk(qMutex);
