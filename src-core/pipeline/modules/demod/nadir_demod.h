@@ -1,8 +1,4 @@
-// NadirStation demodulator (PskDemod / QpskDemod) for the optional demod_engine="nadir"
-// path of PSKDemodModule. Copied from NadirStation src/dsp.h + src/dsp.cpp
-// (https://github.com/AGcovStudio/NadirStation), Copyright (C) 2026 AGcov (BI2QYN),
-// licensed under AGPL-3.0. Remove this header to drop the optional engine.
-// C++17 adaptation: std::span replaced by pointer+count in spectrumPower().
+// NadirStation demodulator (PskDemod/QpskDemod), copied from AGcovStudio/NadirStation, (C) 2026 AGcov (BI2QYN), AGPL-3.0.
 #pragma once
 #if defined(__GNUC__)
 #define NADIR_NOINLINE __attribute__((noinline))
@@ -81,25 +77,7 @@ std::vector<std::complex<float>> fastBpskConstellation(const std::vector<std::co
                                                         float bitRate = 660000.0f,
                                                         std::size_t maxPoints = 1200);
 
-// BPSK demodulator for the FY-2 S-VISSR and GK-2A LRIT downlinks. This project's own design,
-// from textbook parts:
-//
-//   1. integer decimation to at least 4 samples per symbol (windowed-sinc low-pass);
-//   2. power AGC;
-//   3. carrier NCO ahead of the matched filter, steered from the symbol decisions;
-//   4. root-raised-cosine matched filter;
-//   5. symbol timing: Gardner detector (Gardner, IEEE Trans. Commun. 34(5), 1986) on two
-//      interpolants per symbol from a cubic Lagrange (Farrow) interpolator (Erup, Gardner & Harris,
-//      IEEE Trans. Commun. 41(6), 1993), with a proportional-integral loop;
-//   6. carrier: decision-directed BPSK phase detector Im(y)*sign(Re(y)) at the symbol instant,
-//      second-order loop, applied to the NCO;
-//   0. acquisition: before the loop runs, the carrier offset is measured from the spectrum of the
-//      squared signal (BPSK squared is an unmodulated line at twice the offset), so the loop can be
-//      narrow and still start within a few hertz. If the lock measure stays low for a long time
-//      (a slip, a retune) it measures again.
-//
-// The interface (configure / reset / process / setInitialCarrierOffset and the rate accessors)
-// is the one the decoder and the tools already use.
+// BPSK demod: decimate, AGC, NCO, RRC, Gardner timing on cubic interpolants, carrier loop, FFT acquisition.
 class PskDemod {
 public:
     PskDemod() = default;
@@ -109,19 +87,13 @@ public:
     // Carrier loop start frequency, radians per sample at the demodulator rate (sampleRate()).
     void setInitialCarrierOffset(float radiansPerSample) { initialCarrierOffset_ = radiansPerSample; }
     void setQpsk(bool enabled) { qpsk_ = enabled; }
-    // Matched filter for an unfiltered (rectangular NRZ) transmitter: integrate-and-dump over one
-    // symbol instead of an RRC. Takes effect at the next configure().
+    // Matched filter for an unfiltered (rectangular NRZ) transmitter: integrate-and-dump over one symbol instead of an RRC. Takes effect at the next configure().
     void setRectangularPulse(bool enabled) { rectPulse_ = enabled; }
     void reset();
     DPSKResult process(const std::vector<std::complex<float>>& iq);
-    // process() with the two stages run one after the other on the calling thread: identical output, and faster
-    // because each stage is a tight loop over a whole block.
+    // process() with the two stages run one after the other on the calling thread: identical output, and faster because each stage is a tight loop over a whole block.
     DPSKResult processSplit(const std::vector<std::complex<float>>& iq);
-    // Filter-first BPSK: the matched filter is evaluated only where the timing loop needs a value (two per symbol),
-    // from a 256-phase polyphase table on the input samples, and the carrier NCO is applied there too. No upsampling
-    // to 4 samples a symbol and no per-sample filter or NCO: a fraction of the work, the same result for carrier
-    // offsets far below the symbol rate (GVAR: kHz against 2.1 MHz). frontStage() (AGC) and backStage() (loops) are
-    // front() and back(), for a caller that pipelines them. Set before configure().
+    // Filter-first BPSK: the matched filter is evaluated only where the timing loop needs a value (two per symbol), from a 256-phase polyphase table on the input samples, and the carr...
     void setFilterFirst(bool on) { filterFirst_ = on; }
     DPSKResult processTo(const std::complex<float>* data, std::size_t count, std::vector<std::complex<float>>& outSymbols);
     std::vector<std::complex<float>> frontStage(const std::vector<std::complex<float>>& iq) {
@@ -156,9 +128,7 @@ private:
     float inRate_ = 6000000.0f, rate_ = 6000000.0f, symbolRate_ = 660000.0f;
     float rrcAlpha_ = 0.5f, loopBw_ = 0.02f;
     int decim_ = 1;
-    // Integer upsampling ahead of the chain when the input has fewer than three samples a symbol
-    // (a 1.5 MS/s FY-2 recording is 2.27). The cubic timing interpolator is not accurate enough
-    // that sparse and slips symbols, which breaks every S-VISSR frame; see configure().
+    // Integer upsampling ahead of the chain when the input has fewer than three samples a symbol (a 1.5 MS/s FY-2 recording is 2.27).
     int up_ = 1;
     std::vector<float> upTaps_;
     std::vector<std::complex<float>> upHist_;   // twice upLen_ long: history is stored at pos and pos+upLen_
@@ -218,18 +188,7 @@ private:
 };
 
 
-// QPSK demodulator for GK-2A HRIT (3 Msym/s, RRC 0.5). Built for low SNR and low sample rates:
-//
-//   0. acquisition: carrier offset from the spectrum of the fourth power of the signal (QPSK to
-//      the fourth is an unmodulated line at four times the offset), refined parabolically;
-//   1. optional integer decimation to 2.5..5 samples per symbol;
-//   2. power AGC and a carrier NCO;
-//   3. polyphase matched filter: the RRC is evaluated at any fractional instant from a 256-phase
-//      table, so the matched filter and the timing interpolator are one operation and work at
-//      2 samples per symbol (6 MS/s for HRIT) without the error of a cubic interpolator;
-//   4. Gardner timing (two evaluations per symbol), PI loop;
-//   5. decision-directed QPSK carrier loop: sign(I)*Q - sign(Q)*I, second order.
-// Output symbols are scaled so that mean |I| = mean |Q| = 1.
+// QPSK demod for GK-2A HRIT: fourth-power FFT acquisition, polyphase RRC/timing, Gardner and QPSK carrier loops.
 class QpskDemod {
 public:
     QpskDemod() = default;
@@ -247,9 +206,7 @@ public:
     float carrierOffsetHz() const { return static_cast<float>(freq_ * rate_ / 6.283185307179586); }
     // Mean of cos(4 * phase error): about 1 when locked, about 0 when not.
     float lockMeasure() const { return static_cast<float>(lock_); }
-    // Diagnostics: RMS of the carrier and timing error detector outputs over the last block. Both
-    // are roughly the phase error in radians and the timing error in samples while locked, so these
-    // are the loop jitter that shows up as an SNR loss.
+    // Diagnostics: RMS of the carrier and timing error detector outputs over the last block.
     float carrierErrorRms() const { return cErrRms_; }
     float timingErrorRms() const { return tErrRms_; }
     int acquisitions() const { return acquisitions_; }
@@ -257,33 +214,21 @@ public:
     void setMmseDesignSnrDb(double db) { mmseDesignSnrDb_ = db; }
     // Matched-filter half span in symbols (default 4, Hann-tapered; negative = plain truncation).
     void setMatchedFilterSymbols(float s) { mfSymbols_ = s; }
-    // Diagnostics only: hold the symbol clock at the nominal period instead of tracking it. Used to
-    // tell a timing-loop loss apart from a matched-filter loss.
+    // Diagnostics only: hold the symbol clock at the nominal period instead of tracking it. Used to tell a timing-loop loss apart from a matched-filter loss.
     void setTimingFreeze(bool on) { freezeTiming_ = on; }
-    // Diagnostics only: shift the first sampling instant by this many samples (fractional allowed),
-    // so a frozen clock can be aimed at the true one.
+    // Diagnostics only: shift the first sampling instant by this many samples (fractional allowed), so a frozen clock can be aimed at the true one.
     void setTimingOffset(double samples) { timingOffset_ = samples; }
-    // Loop damping. 0.707 is the usual compromise; a wider loop with a higher damping factor can
-    // hold a narrower bandwidth without the overshoot that loses lock on a drifting clock.
+    // Loop damping. 0.707 is the usual compromise; a wider loop with a higher damping factor can hold a narrower bandwidth without the overshoot that loses lock on a drifting clock.
     void setLoopDamping(double z) { zeta_ = z; }
-    // Force the low-rate branch (Mueller & Muller timing detector, MMSE receive filter) even at two
-    // samples per symbol, to compare the two detectors on the same signal.
+    // Force the low-rate branch (Mueller & Muller timing detector, MMSE receive filter) even at two samples per symbol, to compare the two detectors on the same signal.
     void setForceLowRate(bool on) { forceMm_ = on; }
-    // Offset QPSK (ELEKTRO-L HRIT): Q is sampled half a symbol after I, and the Gardner detector
-    // runs on each rail at its own instants (I mid-point at t - T/2, Q mid-point at t). Output
-    // symbol k is (I at t_k, Q at t_k + T/2). Set before configure(); needs 1.5 samples a symbol.
+    // Offset QPSK (ELEKTRO-L HRIT): Q is sampled half a symbol after I, and the Gardner detector runs on each rail at its own instants (I mid-point at t - T/2, Q mid-point at t).
     void setOffsetQ(bool on) { oqpsk_ = on; }
-    // Use the two symbol-rate cyclic lines of an OQPSK waveform to acquire
-    // its carrier phase and symbol clock together.
+    // Use the two symbol-rate cyclic lines of an OQPSK waveform to acquire its carrier phase and symbol clock together.
     void setOqpskCyclicAcquisition(bool on) { oqpskCyclicAcquisition_ = on; }
-    // Rectangular (unshaped) transmit pulses: the matched filter becomes an integrate-and-dump over
-    // one symbol instead of a root-raised cosine. ELEKTRO-L HRIT is sent this way: its spectrum
-    // follows sinc^2 (-1.3 dB at 0.3 Rs, -4.0 dB at 0.5 Rs, -5.8 dB at 0.6 Rs on a recording),
-    // not the flat top of an RRC. Set before configure().
+    // Rectangular (unshaped) transmit pulses: the matched filter becomes an integrate-and-dump over one symbol instead of a root-raised cosine.
     void setRectangularPulse(bool on) { rectPulse_ = on; }
-    // Carrier acquisition at low SNR: the fourth-power spectrum is averaged over `blocks` FFTs and
-    // only lines within +-maxHz of the tuned frequency are considered, so an out-of-band spur cannot
-    // win when the signal's own line is buried. Defaults: 1 block, no limit. Set before configure().
+    // Carrier acquisition at low SNR: the fourth-power spectrum is averaged over `blocks` FFTs and only lines within +-maxHz of the tuned frequency are considered, so an out-of-band s...
     void setAcquisition(int blocks, float maxHz) { acqBlocks_ = blocks < 1 ? 1 : blocks; acqMaxHz_ = maxHz; }
 
 private:
@@ -302,12 +247,7 @@ private:
     float mfRe(double t) const;
     float mfIm(double t) const;
 
-    // Below 1.5 samples a symbol (RTL-SDR at 3.2 MS/s for the 3 Msym/s HRIT link) the tuner's IF
-    // filter and the sampling cut away the roll-off, so Gardner has almost nothing to work from and
-    // its integrator runs away (seen on a real recording: lock for about 5 s, then period at the clamp).
-    // Mueller & Muller works from the decisions and needs no excess bandwidth. The RTL-SDR's DC spike
-    // also sits in the middle of the signal and its 4th power line fools the carrier search, so a
-    // slow DC blocker runs ahead of everything at these rates.
+    // Below 1.5 samples a symbol (RTL-SDR at 3.2 MS/s for the 3 Msym/s HRIT link) the tuner's IF filter and the sampling cut away the roll-off, so Gardner has almost nothing to work f...
     bool lowRate_ = false;
     double mmseDesignSnrDb_ = 0.0;                // design Es/N0 of the low-rate receive filter
     double clampFrac_ = 0.005;                    // period limit, fraction of the nominal period
@@ -340,8 +280,7 @@ private:
 
     float power_ = 1.0f;
     double phase_ = 0.0, freq_ = 0.0, cKp_ = 0.0, cKi_ = 0.0, tKp_ = 0.0, tKi_ = 0.0;
-    // The carrier NCO as a rotating phasor instead of cos/sin per sample; re-derived from phase_
-    // and freq_ every kNcoResync samples so rounding and the small-angle updates cannot drift.
+    // The carrier NCO as a rotating phasor instead of cos/sin per sample; re-derived from phase_ and freq_ every kNcoResync samples so rounding and the small-angle updates cannot drift.
     std::complex<float> rot_{1.0f, 0.0f}, step_{1.0f, 0.0f};
     int ncoCount_ = 0;
     static constexpr int kNcoResync = 256;
@@ -350,8 +289,7 @@ private:
     int mfTaps_ = 24;                   // polyphase row length; padded to a multiple of 8 when tail >= 4
     static constexpr int kPhases = 256;
     std::vector<float> table_;          // RRC at tau = -(half+1) .. (half+1), step 1/kPhases
-    // The same filter laid out for evaluation: row r (0..kPhases) holds the 2*half+2 taps for
-    // fractional position r/kPhases, every tap repeated for the re and im lanes, contiguous.
+    // The same filter laid out for evaluation: row r (0..kPhases) holds the 2*half+2 taps for fractional position r/kPhases, every tap repeated for the re and im lanes, contiguous.
     std::vector<float> poly_;            // scalar taps per polyphase row (taps floats per row)
     float agcScale_ = 1.0f;
     int agcCount_ = 0;
@@ -380,11 +318,9 @@ private:
     int acquisitions_ = 0;
 };
 
-// The previous demodulator's name, kept so the command-line tools build unchanged. It now refers to
-// PskDemod; the old implementation it used to name has been removed.
+// Old demodulator name retained so command-line tools build unchanged.
 
-// Compatibility wrapper used by small offline tests. It creates a fresh demodulator for the
-// supplied contiguous vector.
+// Compatibility wrapper for offline tests over one contiguous vector.
 DPSKResult differentialDpsk660k(const std::vector<std::complex<float>>& iq,
                                  float sampleRate,
                                  float bitRate = 660000.0f,
@@ -415,12 +351,7 @@ private:
     std::complex<float> estimate_{};
 };
 
-// Moves the whole capture by a fixed frequency (issue #4, "decoder frequency shift"). The receiver
-// is tuned `shiftHz` away from the downlink, so the SDR's DC spike does not sit on the signal; this
-// mixes the signal back to 0 Hz before anything else sees it. With the tuner at f + shift the wanted
-// signal arrives at -shift, and multiplying by exp(+j*2*pi*shift*t) brings it to the centre; the DC
-// spike then lies at +shift, outside the decoder's matched filter when the shift is larger than
-// half the signal's width. The phase runs on across blocks, so block boundaries leave no step.
+// Shift the capture by shiftHz with a continuous double-precision rotator across blocks.
 class FrequencyShifter {
 public:
     void configure(double shiftHz, double sampleRate) {
@@ -432,8 +363,7 @@ public:
     double shiftHz() const { return shiftHz_; }
     void process(std::complex<float>* data, std::size_t n) {
         if (!active() || n == 0) return;
-        // A rotator in double precision, re-anchored every block from the exact phase: no drift in
-        // amplitude or frequency however long the pass is.
+        // A rotator in double precision, re-anchored every block from the exact phase: no drift in amplitude or frequency however long the pass is.
         double re = std::cos(phase_), im = std::sin(phase_);
         const double stepRe = std::cos(step_), stepIm = std::sin(step_);
         for (std::size_t i = 0; i < n; ++i) {
@@ -472,9 +402,7 @@ namespace {
 constexpr float PI = 3.14159265358979323846f;
 
 inline void fft(std::vector<std::complex<float>>& a) {
-    // Twiddles from a table computed once per size in double precision. The previous recurrence
-    // (w *= wlen) accumulated rounding over each butterfly group, which at 8192-16384 points
-    // raised the leakage floor of the displayed spectrum; the table also saves the per-call cos/sin.
+    // Twiddles from a table computed once per size in double precision.
     const std::size_t n = a.size();
     thread_local std::size_t tableSize = 0;
     thread_local std::vector<std::complex<float>> twiddle;   // e^{-2 pi i k / n}, k < n/2
@@ -519,9 +447,6 @@ inline float median(std::vector<float> v) {
 inline std::vector<std::complex<float>> fir(const std::vector<std::complex<float>>& in,
                                      const std::vector<float>& h) {
     // The RRC is an odd-length linear-phase filter, so h[k] == h[N-1-k].
-    // Exploit that symmetry once the full tap history is available: 31 complex
-    // multiplies become 16. This is a substantial CPU reduction on 4 MiS windows
-    // without changing the filter response.
     const std::size_t n = in.size();
     const std::size_t taps = h.size();
     std::vector<std::complex<float>> out(n);
@@ -575,8 +500,7 @@ inline std::vector<std::complex<float>> lowpass2(const std::vector<std::complex<
 inline std::vector<float> spectrumPower(const std::complex<float>* samples, std::size_t count, SpectrumWindow window) {
     const std::size_t fftSize = count;
     if (fftSize < 2 || (fftSize & (fftSize - 1))) return {};
-    // The window depends only on its size and shape, so it is computed once and reused (the same
-    // formulas as before, evaluated per call until now).
+    // The window depends only on its size and shape, so it is computed once and reused (the same formulas as before, evaluated per call until now).
     thread_local std::size_t windowSize = 0;
     thread_local SpectrumWindow windowShape = SpectrumWindow::Rectangular;
     thread_local std::vector<float> windowTable;
@@ -624,12 +548,7 @@ inline SpectrumResult spectrum(const std::vector<std::complex<float>>& in, float
         r.db[i] = 10.0f * std::log10(std::max(power[i], 1e-14f));
     r.peakDb = *std::max_element(r.db.begin(), r.db.end());
     const float hzPerBin = sampleRate / static_cast<float>(fftSize);
-    // Input SNR from the spectrum: the noise floor is the median bin (most of a wide capture is
-    // noise), and the signal is everything that stands more than 3 dB above it after a 5-bin
-    // smoothing. The figure is the signal power over the noise power in the same occupied bins,
-    // i.e. the SNR in the bandwidth the signal actually uses. A moment-based estimate over the raw
-    // wideband samples, used before, measured mostly the noise outside the signal and read near
-    // 0 dB for any narrow signal.
+    // Input SNR: median-smoothed noise floor vs bins above it after 5-bin smoothing.
     std::vector<float> lin(fftSize);
     for (std::size_t i = 0; i < fftSize; ++i) lin[i] = std::pow(10.0f, r.db[i] / 10.0f);
     std::vector<float> sorted(lin);
@@ -666,8 +585,7 @@ inline std::vector<std::complex<float>> fastBpskConstellation(const std::vector<
     const std::size_t window = std::min<std::size_t>(iq.size(), 65536);
     const std::size_t start = iq.size() - window;
 
-    // Estimate BPSK carrier phase from z^2. The average of z^2 removes the
-    // 180-degree data ambiguity and gives a stable visual rotation estimate.
+    // Estimate BPSK carrier phase from z^2. The average of z^2 removes the 180-degree data ambiguity and gives a stable visual rotation estimate.
     std::complex<float> phase2{0.0f, 0.0f};
     float meanRe = 0.0f, meanIm = 0.0f;
     for (std::size_t i = start; i < iq.size(); ++i) {
@@ -710,12 +628,7 @@ constexpr double kOutputScale = 1.0;   // symbol amplitude after normalisation (
 #ifndef PSK_TIMING_SIGN
 #define PSK_TIMING_SIGN 1.0
 #endif
-// Loop bandwidths, normalised to the symbol rate. Chosen on a GK-2A recording with added noise
-// (scratch A/B, 2026-10-18): narrower than the textbook defaults because acquisition no longer
-// depends on the loop pulling in, so the loops only have to follow drift.
-// Timing loop narrowed from 0.002 to 0.0005 (2026-10-26): on a synthetic BPSK stream the wider loop
-// lost the symbol clock below about -4 dB Es/N0, the narrow one holds it to -8.5 dB, and the clock
-// of a real receiver drifts far more slowly than 0.0005 of the symbol rate can follow.
+// Loop bandwidths normalised to the symbol rate; narrowed after low-SNR and drift tests.
 #ifndef PSK_TIMING_BW
 #define PSK_TIMING_BW 0.0005
 #endif
@@ -723,10 +636,7 @@ constexpr double kOutputScale = 1.0;   // symbol amplitude after normalisation (
 #define PSK_CBW_SCALE 0.1
 #endif
 constexpr double kLockAlpha = 1.0 / 2000.0;     // lock measure averaging, per symbol
-// The lock measure of a locked loop falls with the signal-to-noise ratio (about 0.06 at -7 dB
-// Es/N0), while a spinning loop averages 0 with a spread of about 0.011. 0.1 sat inside the locked
-// range at low SNR and forced a needless re-acquisition every 50000 symbols; 0.04 is 3.5 spreads
-// above zero.
+// Lock threshold: locked loop averages near 1, spinning loop near 0; 0.04 avoids false reacquisition.
 #ifndef PSK_UNLOCKED_LEVEL
 #define PSK_UNLOCKED_LEVEL 0.04
 #endif
@@ -824,15 +734,10 @@ inline void PskDemod::configure(float sampleRate, float symbolRate, float rrcAlp
     const int bySymbol = std::max(1, static_cast<int>(std::floor(sampleRate / (symbolRate * PSK_MIN_SPS))));
     const int byCeiling = sampleRate > 6.0e6f ? std::max(1, static_cast<int>(std::floor(sampleRate / 6.0e6f))) : 1;
     decim_ = qpsk_ ? bySymbol : std::max(bySymbol, byCeiling);
-    // Below three samples a symbol the cubic interpolator in the timing loop is too coarse: at
-    // 1.5 MS/s for FY-2 (2.27 samples a symbol) it dropped about one symbol in 65 000, so every
-    // 400 000-symbol S-VISSR frame was broken and nothing ever synchronised, although the symbols
-    // themselves were right. Upsample by the smallest integer that gives at least four instead.
-    // Rates at or above three samples a symbol are untouched.
+    // Below 3 sps the cubic timing interpolator is too coarse; upsample to at least 4 sps.
     up_ = 1;
     if (filterFirstActive_) {
-        // polyphase matched filter: works from the input samples at any rate above 1.3 per symbol, so no
-        // upsampling; decimate only very wide captures, and never below ~1.35 samples/symbol
+        // polyphase matched filter: works from the input samples at any rate above 1.3 per symbol, so no upsampling; decimate only very wide captures, and never below ~1.35 samples/symbol
         decim_ = sampleRate > 8.0e6f ? std::max(1, static_cast<int>(std::floor(sampleRate / 6.0e6f))) : 1;
         const int bySps = std::max(1, static_cast<int>(std::floor(sampleRate / (symbolRate * 1.35f))));
         decim_ = std::min(decim_, bySps);
@@ -849,11 +754,7 @@ inline void PskDemod::configure(float sampleRate, float symbolRate, float rrcAlp
 
 inline void PskDemod::buildFilters() {
     if (decim_ > 1) {
-        // Only what would alias onto the signal has to go: the signal spans +-(1+alpha)*Rs/2 and an
-        // alias lands on it from rate - (1+alpha)*Rs/2 upwards. So the cutoff sits at the decimated
-        // Nyquist frequency, with the transition spread across that gap; the matched filter removes
-        // the rest. (A cutoff at the signal edge, as first written, needed far more taps to keep its
-        // passband flat and cost about 0.3 dB on FY-2.)
+        // Only what would alias onto the signal has to go: the signal spans +-(1+alpha)*Rs/2 and an alias lands on it from rate - (1+alpha)*Rs/2 upwards.
         const double edge = 0.5 * (1.0 + rrcAlpha_) * symbolRate_;
         const double transition = std::max(1e-3, (static_cast<double>(rate_) - 2.0 * edge) / inRate_);
         const int taps = std::clamp(static_cast<int>(std::ceil(6.0 / transition)), 4 * decim_ + 1, 255) | 1;
@@ -862,8 +763,7 @@ inline void PskDemod::buildFilters() {
         aaTaps_.assign(1, 1.0f);
     }
     if (up_ > 1) {
-        // Interpolation filter for zero-stuffing by up_: pass the original band, cut at the
-        // original Nyquist frequency; gain up_ so the stuffed zeros do not lower the level.
+        // Interpolation filter for zero-stuffing by up_: pass the original band, cut at the original Nyquist frequency; gain up_ so the stuffed zeros do not lower the level.
         const int taps = (16 * up_) | 1;
         upTaps_ = windowedSinc(taps, 0.5 / up_);
         for (auto& v : upTaps_) v *= static_cast<float>(up_);
@@ -890,8 +790,7 @@ inline void PskDemod::buildFilters() {
     }
     const int half = static_cast<int>(std::lround(4.0 * sps_));
     if (rectPulse_) {
-        // Integrate-and-dump: each tap is the overlap of its sample cell with a one-symbol window,
-        // so a fractional samples-per-symbol is matched exactly. Odd length and symmetric.
+        // Integrate-and-dump: each tap is the overlap of its sample cell with a one-symbol window, so a fractional samples-per-symbol is matched exactly. Odd length and symmetric.
         const int h = static_cast<int>(std::ceil(0.5 * sps_ + 0.5));
         rrc_.assign(static_cast<std::size_t>(2 * h + 1), 0.0f);
         double sum = 0.0;
@@ -906,8 +805,7 @@ inline void PskDemod::buildFilters() {
         rrc_ = rootRaisedCosine(sps_, rrcAlpha_, 2 * half + 1);
     }
     if (filterFirstActive_) {
-        // polyphase matched filter: ppTaps_ taps for each of kPhases fractional positions mu in [0, 1),
-        // tap j (j = 0 .. 2*ppHalf_-1) weighting input sample floor(t) - ppHalf_ + 1 + j
+        // polyphase matched filter: ppTaps_ taps for each of kPhases fractional positions mu in [0, 1), tap j (j = 0 .. 2*ppHalf_-1) weighting input sample floor(t) - ppHalf_ + 1 + j
         ppHalf_ = static_cast<int>(std::ceil(4.0 * sps_)) + 1;
         const int L = 2 * ppHalf_;
         ppTaps_.assign(static_cast<std::size_t>(kPhases) * static_cast<std::size_t>(L), 0.0f);
@@ -957,9 +855,7 @@ inline void PskDemod::reset() {
     unlockedSymbols_ = 0;
 }
 
-// Carrier offset from the squared signal. Squaring removes the BPSK modulation and leaves a line at
-// twice the offset; the block mean is removed first so a DC spur (LO leakage) does not square into
-// a line at zero. Parabolic interpolation on the log magnitude refines the peak bin.
+// Carrier offset from the squared signal.
 inline void PskDemod::acquire() {
     const std::size_t n = acqBuf_.size();
     std::complex<double> mean{0, 0};
@@ -987,10 +883,7 @@ inline void PskDemod::acquire() {
     // Line at 2*offset, in cycles per sample -> offset in radians per sample.
     freq_ = 2.0 * kPi * (bin / static_cast<double>(n)) / (qpsk_ ? 4.0 : 2.0);
     phase_ = 0.0;
-    // A carrier reacquisition often follows a signal fade. During the fade the timing loop
-    // continues to see AGC-normalised noise, so its period, interpolator history and matched
-    // filter state may no longer describe the returning signal. Re-prime those states from the
-    // nominal symbol clock before replaying the buffered acquisition window below.
+    // A carrier reacquisition often follows a signal fade.
     std::fill(mfHist_.begin(), mfHist_.end(), std::complex<float>{0.0f, 0.0f});
     mfPos_ = 0;
     buf_.clear();
@@ -1060,9 +953,7 @@ inline DPSKResult PskDemod::process(const std::vector<std::complex<float>>& iq) 
     const std::size_t aaN = aaTaps_.size();
     for (const auto& x : iq) {
         if (up_ > 1) {
-            // 0b. polyphase interpolation: up_ output samples for each input sample. The history is
-            // kept twice back to back so that the newest L samples are always contiguous, and the
-            // taps are stored per phase in the same order: a plain dot product, no index wrapping.
+            // 0b.
             const std::size_t L = upLen_;
             upHist_[upPos_] = x;
             upHist_[upPos_ + L] = x;
@@ -1112,8 +1003,7 @@ inline DPSKResult PskDemod::process(const std::vector<std::complex<float>>& iq) 
         consume(z, out);
     }
 
-    // HRIT consumes the full complex soft symbols. The BPSK-only soft array
-    // would otherwise allocate and scan three million unused values per second.
+    // HRIT consumes the full complex soft symbols. The BPSK-only soft array would otherwise allocate and scan three million unused values per second.
     if (!qpsk_) {
         out.soft.reserve(out.symbols.size());
         for (const auto& s : out.symbols) out.soft.push_back(std::clamp(std::fabs(s.real()) / 2.54f, 0.0f, 1.0f));
@@ -1123,8 +1013,7 @@ inline DPSKResult PskDemod::process(const std::vector<std::complex<float>>& iq) 
     return out;
 }
 
-// ---- two-stage version of process() (processSplit) -------------------------------------------------------------------------------
-// front(): everything in process() up to and including the AGC; it touches only the filter histories and power_.
+// ---- two-stage version of process() (processSplit) ------------------------------------------------------------------------------- front(): everything in process() up to and inc...
 inline std::vector<std::complex<float>> PskDemod::front(const std::vector<std::complex<float>>& iq) {
     std::vector<std::complex<float>> out;
     out.reserve(iq.size() * static_cast<std::size_t>(std::max(up_, 1)) / static_cast<std::size_t>(std::max(decim_, 1)) + 8);
@@ -1741,14 +1630,12 @@ inline DPSKResult PskDemod::processSplit(const std::vector<std::complex<float>>&
 }
 
 inline void PskDemod::consume(std::complex<float> z, DPSKResult& out) {
-        // A non-finite sample (a driver hiccup, a corrupt file) would poison the AGC and every
-        // loop after it for good; treat it as silence.
+        // A non-finite sample (a driver hiccup, a corrupt file) would poison the AGC and every loop after it for good; treat it as silence.
         if (!std::isfinite(z.real()) || !std::isfinite(z.imag())) z = {0.0f, 0.0f};
         // 2. AGC
         power_ += 0.001f * (std::norm(z) - power_);
         z *= 1.0f / std::sqrt(std::max(power_, 1e-20f));
-        // 0. acquisition: hold the samples until the carrier has been measured, then run them
-        // through the tracking chain so nothing is lost.
+        // 0. acquisition: hold the samples until the carrier has been measured, then run them through the tracking chain so nothing is lost.
         if (acquiring_) {
             acqBuf_.push_back(z);
             if (acqBuf_.size() < acqLength_) return;
@@ -1818,8 +1705,7 @@ inline void PskDemod::track(std::complex<float> z, DPSKResult& out) {
         mfHist_[mfPos_] = z;
         mfHist_[mfPos_ + mfN] = z;
         if (++mfPos_ == mfN) mfPos_ = 0;
-        // The history is stored twice, so the last mfN samples (oldest first) are w[0..mfN-1]. The RRC is
-        // symmetric: pair the samples around the centre tap.
+        // The history is stored twice, so the last mfN samples (oldest first) are w[0..mfN-1]. The RRC is symmetric: pair the samples around the centre tap.
         const std::complex<float>* w = mfHist_.data() + mfPos_;
     #if defined(__SSE2__)
         std::complex<float> y;
@@ -1871,8 +1757,7 @@ inline void PskDemod::track(std::complex<float> z, DPSKResult& out) {
             continue;
         }
         const double amp = qpsk_ ? (std::fabs(s.real()) + std::fabs(s.imag())) * 0.5 : std::fabs(s.real());
-        // Floored: on dead input (all zeros) the average decays towards zero, and dividing by it
-        // turned the symbols and both loops into NaN, which never recovered when signal returned.
+        // Floored: on dead input (all zeros) the average decays towards zero, and dividing by it turned the symbols and both loops into NaN, which never recovered when signal returned.
         ampAvg_ = std::max(ampAvg_ <= 0.0 ? amp : ampAvg_ + 0.002 * (amp - ampAvg_), 1e-9);
         const double a2 = std::max(ampAvg_ * ampAvg_, 1e-12);
         // Gardner, complex form: carrier-phase independent.
@@ -1902,8 +1787,7 @@ inline void PskDemod::track(std::complex<float> z, DPSKResult& out) {
             const double measure = qpsk_ ? 1.0 - 2.0 * c2 * c2 : c2;
             lock_ += kLockAlpha * (measure - lock_);
         }
-        // At 3 Mbaud the legacy 50,000-symbol timeout is only 17 ms. A short fade
-        // then reacquired the carrier even while valid HRIT frames were still arriving.
+        // At 3 Mbaud the legacy 50,000-symbol timeout is only 17 ms. A short fade then reacquired the carrier even while valid HRIT frames were still arriving.
         const double unlockLevel=qpsk_?0.015:kUnlockedLevel;
         const long long reacquireAfter=qpsk_?1500000:kUnlockedSymbolsBeforeReacquire;
         unlockedSymbols_ = lock_ < unlockLevel ? unlockedSymbols_ + 1 : 0;
@@ -1913,8 +1797,7 @@ inline void PskDemod::track(std::complex<float> z, DPSKResult& out) {
             unlockedSymbols_ = 0;
         }
     }
-    // Keep only the samples the interpolator can still reach.
-    // (next_ is positive, so truncation is the floor; the check is only worth making once the buffer is long)
+    // Keep only the samples the interpolator can still reach. (next_ is positive, so truncation is the floor; the check is only worth making once the buffer is long)
     const double keepFrom = buf_.size() > 4096 ? static_cast<double>(static_cast<long long>(next_)) - (filterFirstActive_ ? ppHalf_ + 2.0 : 2.0) : base_;
     if (keepFrom - base_ > 8192.0) {
         const std::size_t drop = static_cast<std::size_t>(keepFrom - base_);
@@ -1953,11 +1836,7 @@ inline void QpskDemod::configure(float sampleRate, float symbolRate, float rrcAl
     }
     lowRate_ = (sps_ < 1.5 || forceMm_) && !oqpsk_;
     clampFrac_ = lowRate_ ? 0.001 : 0.005;
-    // Matched-filter span, in symbols, and whether to taper it. The transmit pulse is an RRC whose
-    // taps out to +-4 symbols matter: the raised-cosine Nyquist condition is met by a cancellation
-    // between the large centre tap and the (small but not negligible) ones at +-1..2 symbols, so a
-    // window that attenuates those breaks it and leaves intersymbol interference. Default is the
-    // long-standing 4-symbol span with a Hann taper; setMatchedFilterSymbols() changes it.
+    // Matched-filter span, in symbols, and whether to taper it.
     const double mfSym = std::max(2.0, std::fabs(static_cast<double>(mfSymbols_)));
     half_ = static_cast<int>(std::ceil(mfSym * sps_));
     {
@@ -1973,9 +1852,7 @@ inline void QpskDemod::configure(float sampleRate, float symbolRate, float rrcAl
         const double t = tau / sps_;                                  // symbols
         double v;
         const double a = alpha_;
-        // Integrate and dump over one symbol, as the overlap of each sample's interval with the
-        // symbol, so a period that is not a whole number of samples does not make the filter's
-        // length jump between neighbouring phases.
+        // Integrate and dump over one symbol, as the overlap of each sample's interval with the symbol, so a period that is not a whole number of samples does not make the filter's length...
         if (rectPulse_) v = std::clamp(0.5 * sps_ + 0.5 - std::fabs(tau), 0.0, 1.0);
         else if (std::fabs(t) > mfSym) v = 0.0;
         else if (std::fabs(t) < 1e-9) v = 1.0 - a + 4.0 * a / kPi;
@@ -1983,23 +1860,13 @@ inline void QpskDemod::configure(float sampleRate, float symbolRate, float rrcAl
             v = a / std::sqrt(2.0) * ((1 + 2 / kPi) * std::sin(kPi / (4 * a)) + (1 - 2 / kPi) * std::cos(kPi / (4 * a)));
         else
             v = (std::sin(kPi * t * (1 - a)) + 4 * a * t * std::cos(kPi * t * (1 + a))) / (kPi * t * (1 - 16 * a * a * t * t));
-        // Hann taper over the half span keeps the truncated filter's sidelobes down; a negative
-        // mfSymbols_ asks for the plain truncated RRC instead.
+        // Hann taper over the half span keeps the truncated filter's sidelobes down; a negative mfSymbols_ asks for the plain truncated RRC instead.
         if (mfSymbols_ > 0 && !rectPulse_) v *= 0.5 + 0.5 * std::cos(kPi * std::clamp(t / mfSym, -1.0, 1.0));
         table_[i] = static_cast<float>(v);
         if (i % kPhases == 0) sum += v;
     }
     if (lowRate_ && !rectPulse_) {
-        // Below 1.5 samples a symbol the receive filter is designed rather than taken from the
-        // transmit pulse. The SDR's band limit (half the sample rate, 1.6 MHz for 3.2 MS/s against a
-        // 3 Msym/s signal whose roll-off reaches 2.25 MHz) cuts the tails the raised-cosine pulse
-        // needs, so a plain RRC matched filter leaves inter-symbol interference of its own and, on
-        // top of that, matches a pulse that is no longer there (about a decibel at the weakest
-        // signals in simulation with a band-limited front end). The received pulse is P(f) = RRC(f)
-        // inside +-fs/2 and zero outside; the minimum mean-square-error symbol-spaced receive
-        // filter for white noise is R(f) = P*(f) / (sum_k |P(f - k Rs)|^2 + 1/SNR). Its impulse
-        // response is evaluated on the same fine time grid the polyphase matched filter already
-        // reads, so nothing downstream changes.
+        // Below 1.5 sps the band-limited RX filter is MMSE-designed on the polyphase grid.
         const double fs = static_cast<double>(rate_), rs = static_cast<double>(symbolRate_);
         const double a = alpha_;
         auto rcMag = [&](double f) {   // |RRC(f)|, unity in the pass band
@@ -2604,8 +2471,7 @@ NADIR_FORCEINLINE void QpskDemod::track(float zr, float zi, DPSKResult& out) {
         }
         const double ec = std::clamp((si * (sr >= 0.0 ? 1.0 : -1.0) - sr * (si >= 0.0 ? 1.0 : -1.0)) * invAmp, -1.0, 1.0);
         {
-            // Small-angle phasor updates (|x| stays well under 0.1 rad); the exact values come back
-            // at the next resync.
+            // Small-angle phasor updates (|x| stays well under 0.1 rad); the exact values come back at the next resync.
             cErrAcc_ += ec * ec; ++cErrN_;
             const double df = cKi_ * ec / period_, dp = cKp_ * ec;
             freq_ += df;
@@ -2840,7 +2706,6 @@ NADIR_AVX2_TARGET inline DPSKResult QpskDemod::processFastOqpskAvx2T(const std::
     float* __restrict__ imData = bufIm_.data();
     const double cKp = cKp_, cKi = cKi_, tKp = tKp_, tKi = tKi_;
     const double lSps = sps_;
-    const bool lFreeze = freezeTiming_;
     const double lAheadTail = aheadTail_;
     const int lHalf = half_;
     const double lPeriodMin = periodMin_, lPeriodMax = periodMax_;

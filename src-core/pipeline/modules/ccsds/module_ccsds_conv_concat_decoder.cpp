@@ -19,10 +19,7 @@ namespace satdump
         namespace ccsds
         {
 
-            // Implementation of the optional NadirStation CCSDS decoder engine. It wraps the NS
-            // LritDecoder (BPSK) / QpskLinkDecoder (QPSK, OQPSK) in the soft-symbol interface the
-            // module already uses: int8 soft symbols in, 1024-byte CADUs out. CCSDS K=7 punctured
-            // rates (2/3, 3/4, 5/6, 7/8) are depunctured to rate-1/2 pairs with neutral softs.
+            // Implementation of the optional NadirStation CCSDS decoder engine.
             struct NadirCcsdsEngine
             {
                 bool is_bpsk = true;
@@ -37,9 +34,7 @@ namespace satdump
                 std::unique_ptr<nadirstation::gk2a::LritDecoder> lrit;
                 std::unique_ptr<nadirstation::gk2a::QpskLinkDecoder> qlink;
 
-                // BPSK punctured streams: LritDecoder has no phase hypotheses, so this engine cycles
-                // the 2*period puncture alignments (pattern rotation x pair-boundary parity) and
-                // restarts the decoder when no marker/RS evidence arrives.
+                // BPSK punctured streams: LritDecoder has no phase hypotheses, so this engine cycles the 2*period puncture alignments (pattern rotation x pair-boundary parity) and restarts the de...
                 int bpskPunctPeriod_ = 0;
                 int bpskPunctPhase_ = 0;
                 bool bpskPunctLead_ = false;
@@ -118,10 +113,7 @@ namespace satdump
                     return 0;
                 }
 
-                // Initial alignment probe: decode a few CADUs of the first input with every
-                // mapping/puncture alignment using a throwaway decoder (rescue off) and keep the
-                // one with the most frame-marker / RS evidence. Sequential hypothesis cycling then
-                // starts from a known alignment, which keeps acquisition short on punctured streams.
+                // Initial alignment probe: decode a few CADUs of the first input with every mapping/puncture alignment using a throwaway decoder (rescue off) and keep the one with the most frame-...
                 int scoreForBpsk(int h, const std::vector<float> &in, int use)
                 {
                     nadirstation::gk2a::LritDecoder t;
@@ -260,8 +252,6 @@ namespace satdump
                 }
 
                 // Accumulate soft bytes and feed the decoder in batches covering at least two frames.
-                // LritDecoder's parallel frame pre-decode/rescue needs that lookahead; feeding half a
-                // CADU (8192 bytes) at a time skips it and makes rescue single-threaded.
                 static constexpr std::size_t kBatchSoftBytes = 81920;   // ~5 CADUs (1 CADU = 16384 soft bytes)
                 std::vector<int8_t> pending_;
 
@@ -275,9 +265,7 @@ namespace satdump
                         {
                             std::vector<float> f(static_cast<std::size_t>(nbytes));
                             for (int i = 0; i < nbytes; ++i)
-                                // Match NadirStation's soft scale (its demod symbols have mean |Re|=1, fed at 0.5x); the
-                                // rescue's BCJR gain (0.05) is calibrated for that scale, so scale the SatDump int8
-                                // stream (BPSK RMS 50) by 1.6 before the decoder converts back to +-127.
+                                // Match NadirStation's soft scale (its demod symbols have mean |Re|=1, fed at 0.5x); the rescue's BCJR gain (0.05) is calibrated for that scale, so scale the SatDump int8 stream (...
                                 f[std::size_t(i)] = float(soft[i]) * (1.6f / 127.0f);
                             lrit->feedSoftBits(f, false);
                         }
@@ -342,8 +330,7 @@ namespace satdump
                     }
                 }
 
-                // Feed one block of int8 soft symbols (BPSK: 1 byte/symbol; QPSK/OQPSK: I,Q pairs),
-                // scaled as produced by PSKDemodModule, and append any completed frames.
+                // Feed one block of int8 soft symbols (BPSK: 1 byte/symbol; QPSK/OQPSK: I,Q pairs), scaled as produced by PSKDemodModule, and append any completed frames.
                 void feed(const int8_t *soft, int nbytes, std::vector<nadirstation::gk2a::Cadu> &out)
                 {
                     if (nbytes <= 0)
@@ -549,9 +536,7 @@ namespace satdump
                 if (parameters.count("asm") > 0)
                     asm_sync = std::stoul(parameters["asm"].get<std::string>(), nullptr, 16);
 
-                // Build viterbi decoder pool.
-                // conv_rate "auto" creates all 5 rate slots in parallel;
-                // a specific rate ("1/2" etc.) creates a single slot (zero overhead vs old code).
+                // Build viterbi decoder pool. conv_rate "auto" creates all 5 rate slots in parallel; a specific rate ("1/2" etc.) creates a single slot (zero overhead vs old code).
                 auto makeSlot = [&](vitrate_t rate, const char *sname) -> ViterbiSlot {
                     ViterbiSlot s;
                     s.rate = rate;
@@ -660,8 +645,7 @@ namespace satdump
                 }
                 diff::NRZMDiff diff;
                 diff::NRZMDiff diff_shift;
-                // Measured at the TOP of each iteration so elapsed reflects real wall-clock
-                // time between buffer reads, not decode time.
+                // Measured at the TOP of each iteration so elapsed reflects real wall-clock time between buffer reads, not decode time.
                 auto d_last_buffer_time = std::chrono::steady_clock::now();
 
                 while (should_run())
@@ -694,13 +678,6 @@ namespace satdump
                     }
                     else
                     {
-                        auto clamp_8 = [](float x) -> int8_t {
-                            if (!std::isfinite(x)) return 0;
-                            if (x <= -127.0f) return -127;
-                            if (x >= 127.0f) return 127;
-                            return (int8_t)(x < 0.0f ? x - 0.5f : x + 0.5f);
-                        };
-
                         bool any_synced = false;
                         for (auto &slot : d_rate_pool)
                         {
@@ -781,9 +758,7 @@ namespace satdump
                         }
                     }
 
-                    // Rate selection — Option A (hysteresis):
-                    // Keep the active slot while it stays locked.
-                    // Only switch when it drops lock; pick lowest-BER locked alternative.
+                    // Rate selection - Option A (hysteresis): Keep the active slot while it stays locked. Only switch when it drops lock; pick lowest-BER locked alternative.
                     if (d_auto_rate && d_rate_pool[d_active_rate_idx].getState() == 0)
                     {
                         int best_idx  = -1;
@@ -805,8 +780,7 @@ namespace satdump
                         }
                     }
 
-                    // Update active-slot aliases used by the rest of the loop.
-                    // Cache ber()/getState() to avoid calling virtual dispatch twice.
+                    // Update active-slot aliases used by the rest of the loop. Cache ber()/getState() to avoid calling virtual dispatch twice.
                     {
                         ViterbiSlot &active_slot = d_rate_pool[d_active_rate_idx];
                         int vitout_cur       = active_slot.last_vitout;
@@ -844,17 +818,13 @@ namespace satdump
                         }
 
                         // Update MER when Viterbi is locked.
-                        // EVMSNREstimator is decision-directed: MER = P_signal / P_error
-                        // where error = received symbol - nearest ideal constellation point.
-                        // Rotation-invariant for BPSK/QPSK so phase ambiguity doesn't matter.
                         if (state_cur != 0)
                         {
                             // soft_buffer is int8_t I/Q pairs, scale to float [-1, 1]
                             int n_syms = d_buffer_size / 2; // pairs for QPSK; BPSK half of that but EVM handles it
                             if (d_constellation == dsp::BPSK)
                                 n_syms = d_buffer_size;
-                            // Reinterpret as complex_t* — int8_t pairs match layout when scaled
-                            // We need float, so build a small float complex view
+                            // Reinterpret as complex_t* - int8_t pairs match layout when scaled We need float, so build a small float complex view
                             static thread_local std::vector<complex_t> mer_buf;
                             if ((int)mer_buf.size() < n_syms)
                                 mer_buf.resize(n_syms);
@@ -908,16 +878,6 @@ namespace satdump
                         }
 
                         // Deframer nosync timeout with exponential backoff.
-                        //
-                        // d_deframer_nosync_timer is used as a signed accumulator:
-                        //   >= d_deframer_nosync_timeout  → fire forced reset
-                        //   0 .. threshold                → counting toward next reset
-                        //   < 0                           → post-reset cooldown; can't fire yet
-                        //
-                        // After each reset the timer is pre-charged to a negative cooldown equal to
-                        // timeout × min(2^reset_count, 8), so consecutive failures back off
-                        // exponentially:  1s timeout → 1s, 2s, 4s, 8s, 8s, ... cooldown before retry.
-                        // The counter resets to 0 the moment the deframer actually syncs.
                         if (d_deframer_nosync_timeout > 0.0)
                         {
                             auto now = std::chrono::steady_clock::now();
@@ -928,32 +888,27 @@ namespace satdump
 
                             if (deframer_synced)
                             {
-                                // Deframer reached lock — clear everything
+                                // Deframer reached lock - clear everything
                                 d_deframer_nosync_timer      = 0;
                                 d_deframer_nosync_reset_count = 0;
                             }
                             else
                             {
-                                // Count time only while viterbi has a lock.
-                                // Timer may be negative (in cooldown); we still advance it
-                                // so it naturally climbs toward 0 and then toward the threshold.
+                                // Count time only while viterbi has a lock. Timer may be negative (in cooldown); we still advance it so it naturally climbs toward 0 and then toward the threshold.
                                 if (state_cur != 0)
                                     d_deframer_nosync_timer += elapsed;
 
                                 if (d_deframer_nosync_timer >= d_deframer_nosync_timeout)
                                 {
                                     d_deframer_nosync_reset_count++;
-                                    // Cooldown = timeout × clamped power-of-two backoff (max 8×)
+                                    // Cooldown = timeout x clamped power-of-two backoff (max 8x)
                                     int backoff_mult = 1 << std::min(d_deframer_nosync_reset_count - 1, 3); // 1, 2, 4, 8
                                     double cooldown  = d_deframer_nosync_timeout * backoff_mult;
 
-                                    logger->warn("Deframer failed to sync for %.1f s — forcing outsync (attempt %d, cooldown %.1f s)",
+                                    logger->warn("Deframer failed to sync for %.1f s - forcing outsync (attempt %d, cooldown %.1f s)",
                                                  d_deframer_nosync_timeout, d_deframer_nosync_reset_count, cooldown);
 
-                                    // Hard reset: recreate decoder objects from scratch so all
-                                    // trellis path metrics and survivor paths are zeroed — this
-                                    // prevents re-convergence to the same wrong path that caused
-                                    // the deframer not to sync in the first place.
+                                    // Hard reset: recreate decoder objects from scratch so all trellis path metrics and survivor paths are zeroed - this prevents re-convergence to the same wrong path that caused the...
                                     for (auto &slot : d_rate_pool)
                                         slot.reinit();
                                     for (auto &slot : d_shift_pool)
@@ -969,9 +924,7 @@ namespace satdump
                                     avg_mer = 0;
                                     mer_estimator.reset();
 
-                                    // Pre-charge the timer with a negative cooldown debt.
-                                    // The next reset cannot fire until the timer has climbed
-                                    // through the entire cooldown and then the full timeout period.
+                                    // Pre-charge the timer with a negative cooldown debt. The next reset cannot fire until the timer has climbed through the entire cooldown and then the full timeout period.
                                     d_deframer_nosync_timer = -cooldown;
                                 }
                             }
@@ -1018,9 +971,7 @@ namespace satdump
                 cleanup();
             }
 
-            // Optional path: NadirStation's LritDecoder (BPSK) or QpskLinkDecoder (QPSK/OQPSK) instead of
-            // the SatDump Viterbi/deframer/RS chain. Same int8 soft input format and the same 1024-byte
-            // CADU output bytes (NS's Cadu.bytes are already derandomised, marker first).
+            // Optional path: NadirStation's LritDecoder (BPSK) or QpskLinkDecoder (QPSK/OQPSK) instead of the SatDump Viterbi/deframer/RS chain.
             void CCSDSConvConcatDecoderModule::processNadir()
             {
                 std::vector<nadirstation::gk2a::Cadu> frames;
@@ -1277,7 +1228,7 @@ namespace satdump
 
                 ImGui::SameLine();
 
-                // MER panel — third column to the right of Viterbi/Deframer/RS
+                // MER panel - third column to the right of Viterbi/Deframer/RS
                 ImGui::BeginGroup();
                 {
                     ImGui::Button("MER", {col_w, 20 * ui_scale});

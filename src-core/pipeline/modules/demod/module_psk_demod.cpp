@@ -193,8 +193,7 @@ namespace satdump
                 if (is_apsk16)
                     d_use_evm_snr = true;
 
-                // Warn (non-fatally) about parameters this module does not understand, so silently
-                // dropped operator tuning is visible.
+                // Warn (non-fatally) about parameters this module does not understand, so silently dropped operator tuning is visible.
                 static const std::set<std::string> known_keys = {
                     // BaseDemodModule (module_demod_base.cpp + getParams())
                     "samplerate", "buffer_size", "symbolrate", "agc_rate", "dc_block", "freq_shift", "iq_swap",
@@ -216,8 +215,7 @@ namespace satdump
             {
                 if (d_nadir_engine)
                 {
-                    // The NadirStation demodulator does its own resampling to its working rate; feed it
-                    // the baseband at the original sample rate instead of letting the base module resample.
+                    // NadirStation demodulator (PskDemod/QpskDemod), copied from AGcovStudio/NadirStation, (C) 2026 AGcov (BI2QYN), AGPL-3.0.
                     d_parameters["min_sps"] = 0.5f;
                     d_parameters["max_sps"] = 200.0f;
                 }
@@ -237,8 +235,7 @@ namespace satdump
                     {
                         nadir_qpsk = std::make_unique<nadirstation::dsp::QpskDemod>();
                         nadir_qpsk->setOffsetQ(is_oqpsk);
-                        // ELEKTRO-L HRIT acquisition in NadirStation: average 8 fourth-power spectra and
-                        // only search +-80 kHz around the tuned frequency (needed at low SNR).
+                        // ELEKTRO-L HRIT acquisition in NadirStation: average 8 fourth-power spectra and only search +-80 kHz around the tuned frequency (needed at low SNR).
                         if (is_oqpsk)
                             nadir_qpsk->setAcquisition(8, 80000.0f);
                         if (is_oqpsk)
@@ -274,8 +271,7 @@ namespace satdump
                     carrier_dc = std::make_shared<dsp::CorrectIQBlock<complex_t>>(carrier_pll->output_stream);
                 }
 
-                // The DD detector slices all 4 sps samples (3 carry ISI), so the 8PSK
-                // loop bandwidth makes it cycle-slip: 0.002 is the usable maximum.
+                // The DD detector slices all 4 sps samples (3 carry ISI), so the 8PSK loop bandwidth makes it cycle-slip: 0.002 is the usable maximum.
                 if (is_apsk16 && d_loop_bw > 0.002f)
                 {
                     logger->info("16APSK: clamping PLL bandwidth %.4f -> 0.0020 (decision-directed loop); "
@@ -299,8 +295,7 @@ namespace satdump
                     pll = std::make_shared<dsp::CostasLoopBlock>(rrc->output_stream, d_loop_bw, 8, costas_max_offset);
                 else if (constellation_type == "16apsk")
                 {
-                    // Order 16 = decision-directed on the APSK table; the decoder
-                    // resolves the 4-fold rotation ambiguity.
+                    // Order 16 = decision-directed on the APSK table; the decoder resolves the 4-fold rotation ambiguity.
                     pll = std::make_shared<dsp::CostasLoopBlock>(rrc->output_stream, d_loop_bw, 16, costas_max_offset);
                     pll->set_dd_constellation(apsk16_const.get());
                 }
@@ -321,8 +316,7 @@ namespace satdump
                 if (is_apsk16 && d_apsk_ted)
                     rec->dd_const = apsk16_const.get();
 
-                // Optional symbol-rate phase loop after timing recovery: the 4-sps loop
-                // only keeps the constellation upright, this one works on clean symbols.
+                // Optional symbol-rate phase loop after timing recovery: the 4-sps loop only keeps the constellation upright, this one works on clean symbols.
                 dsp::constellation_t *sym_const = nullptr;
                 if (is_apsk16)
                     sym_const = apsk16_const.get();
@@ -410,8 +404,7 @@ namespace satdump
 
                     pushSNRAudioFeedback(dat_size, d_symbolrate);
 
-                    // Optimum bandwidth follows SNR: wide slips into its own decision noise
-                    // at low SNR, narrow cannot track offset. Scale it 1:5 over 17..25 dB.
+                    // Optimum bandwidth follows SNR: wide slips into its own decision noise at low SNR, narrow cannot track offset. Scale it 1:5 over 17..25 dB.
                     if (sym_pll && d_sym_pll_bw > 0.0f)
                     {
                         float t = (snr - 17.0f) * 0.125f; // 17 dB -> 0, 25 dB -> 1
@@ -486,10 +479,7 @@ namespace satdump
                     stop();
             }
 
-            // Optional path: NadirStation's PskDemod/QpskDemod instead of the SatDump block chain
-            // (rrc / costas / MM clock recovery). The base module still handles input, FFT display and
-            // AGC; the demodulator consumes the AGC output stream and emits int8 soft symbols in the
-            // same format as the standard path (BPSK: 1 per symbol; QPSK/OQPSK: I,Q pairs, RMS 50/100).
+            // Optional path: NadirStation's PskDemod/QpskDemod instead of the SatDump block chain (rrc / costas / MM clock recovery).
             void PSKDemodModule::processNadir()
             {
                 if (input_data_type == DATA_FILE)
@@ -776,12 +766,7 @@ namespace satdump
 
             std::string PSKDemodModule::getID() { return "psk_demod"; }
 
-            // std::vector<std::string> PSKDemodModule::getParameters()
-            // {
-            //     std::vector<std::string> params = {"rrc_alpha", "rrc_taps", "pll_bw", "clock_gain_omega", "clock_mu", "clock_gain_mu", "clock_omega_relative_limit"};
-            //     params.insert(params.end(), BaseDemodModule::getParameters().begin(), BaseDemodModule::getParameters().end());
-            //     return params;
-            // } // TODOREWORK
+            // std::vector<std::string> PSKDemodModule::getParameters() { std::vector<std::string> params = {"rrc_alpha", "rrc_taps", "pll_bw", "clock_gain_omega", "clock_mu", "clock_gain_mu",...
 
             std::shared_ptr<ProcessingModule> PSKDemodModule::getInstance(std::string input_file, std::string output_file_hint, nlohmann::json parameters)
             { return std::make_shared<PSKDemodModule>(input_file, output_file_hint, parameters); }
