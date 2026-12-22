@@ -1,4 +1,5 @@
 #include "msu_ir_reader.h"
+#include "rdas_time.h"
 
 namespace elektro_arktika
 {
@@ -19,6 +20,17 @@ namespace elektro_arktika
 
         void MSUIRReader::pushFrame(uint8_t *data)
         {
+            // IR frame header: +8..9 line counter, +10 segment, +12..16 40-bit onboard time
+            uint64_t data_time = rdasReadTime40(&data[12]);
+            if (data_time > 0)
+            {
+                double t = rdasTimeToUnix(data_time);
+                timestamp_sum += t;
+                timestamp_count++;
+                if (first_timestamp < 0 || t < first_timestamp)
+                    first_timestamp = t;
+            }
+
             if (frames > 122400) // Only parse the first IR dump for now
                 return;
 
@@ -80,6 +92,16 @@ namespace elektro_arktika
         image::Image MSUIRReader::getImage(int channel)
         {
             return image::Image(&imageBuffer[channel][0],16, 183 * (36 / 2), 3400, 1);
+        }
+
+        double MSUIRReader::meanTimestamp() const
+        {
+            return timestamp_count > 0 ? timestamp_sum / (double)timestamp_count : -1;
+        }
+
+        double MSUIRReader::firstTimestamp() const
+        {
+            return first_timestamp;
         }
     } // namespace msugs
 } // namespace elektro_arktika

@@ -1,4 +1,5 @@
 #include "msu_vis_reader.h"
+#include "rdas_time.h"
 #include "logger.h"
 #include "utils/binary.h"
 #include <cstring>
@@ -46,11 +47,9 @@ namespace elektro_arktika
                 imageBuffer2[counter * 6004 + i] = msuLineBuffer[i * 2 + 1] << 6;
             }
 
-            uint64_t data_time = data[10] << 32 | data[11] << 24 | data[12] << 16 | data[13] << 8 | data[14];
-            //  data_time = 0;
-            double timestamp = data_time / 256.0; //.56570155902006;
-            timestamp += 1735204808.2837029;
-            timestamp -= 1800 + 88;
+            // 40-bit onboard time (1/256 s ticks since 2000-01-01 00:00 MSK, i.e. UTC+3)
+            uint64_t data_time = rdasReadTime40(&data[10]);
+            double timestamp = data_time > 0 ? rdasTimeToUnix(data_time) : -1;
             timestamps[counter] = timestamp;
 
             uint8_t vals[7];

@@ -42,6 +42,16 @@ namespace elektro_arktika
             return count > 0 ? sum / (double)count : 0;
         }
 
+        /// Earliest valid timestamp (start of the scan).
+        static double firstValidTimestamp(const std::vector<double> &timestamps)
+        {
+            double first = 0;
+            for (double t : timestamps)
+                if (t > 0 && (first == 0 || t < first))
+                    first = t;
+            return first;
+        }
+
         static int getMSUGSNorad(bool is_arktika, int sat_num)
         {
             if (is_arktika)
@@ -197,7 +207,23 @@ namespace elektro_arktika
             // Products dataset
             satdump::products::DataSet dataset;
             dataset.satellite_name = sat_name;
-            dataset.timestamp = time(0); // satdump::get_median(vis1_reader.timestamps);
+
+            // Acquisition time from the spacecraft's own RDAS time code (40-bit, 1/256 s ticks
+            // since 2000-01-01 00:00 MSK in every VIS/IR frame header). The start of the scan
+            // is used so dataset.json and the product.cbor files sort by acquisition time
+            // instead of the local clock.
+            double sat_timestamp = firstValidTimestamp(vis1_reader.timestamps);
+            if (sat_timestamp <= 0)
+                sat_timestamp = firstValidTimestamp(vis2_reader.timestamps);
+            if (sat_timestamp <= 0)
+                sat_timestamp = firstValidTimestamp(vis3_reader.timestamps);
+            if (sat_timestamp <= 0 && infr_reader)
+                sat_timestamp = infr_reader->firstTimestamp();
+            if (sat_timestamp > 0)
+                logger->info("MSU-GS scan start (UNIX): %f", sat_timestamp);
+            else
+                logger->warn("MSU-GS onboard time not found, using local clock");
+            dataset.timestamp = sat_timestamp > 0 ? sat_timestamp : (double)time(0);
 
             logger->info("----------- MSU-GS");
             logger->info("MSU-GS CH1 Lines        : " + std::to_string(vis1_reader.frames) + " (dropped " + std::to_string(vis1_reader.rejected_frames) + ")");
@@ -326,6 +352,9 @@ namespace elektro_arktika
 
                 satdump::products::ImageProduct msuvis_product;
                 msuvis_product.instrument_name = "msugs_vis";
+                msuvis_product.set_product_source(sat_name);
+                if (sat_timestamp > 0)
+                    msuvis_product.set_product_timestamp(sat_timestamp);
                 //                    msuvis_products.has_timestamps = true; // TODOREWORK
                 //                    msuvis_products.set_tle(satdump::general_tle_registry.get_from_norad(norad));
                 //                    msuvis_products.set_timestamps(timestamps);
@@ -363,6 +392,9 @@ namespace elektro_arktika
 
                 satdump::products::ImageProduct msuvis_product;
                 msuvis_product.instrument_name = "msugs_vis";
+                msuvis_product.set_product_source(sat_name);
+                if (sat_timestamp > 0)
+                    msuvis_product.set_product_timestamp(sat_timestamp);
                 //                    msuvis_products.has_timestamps = true; // TODOREWORK
                 //                    msuvis_products.set_tle(satdump::db_tle.get_from_norad(norad));
                 //                    msuvis_products.set_timestamps(timestamps);
@@ -405,7 +437,8 @@ namespace elektro_arktika
 
                     if (tle.has_value())
                     {
-                        msuvis_product.set_product_timestamp(acquisition);
+                        if (sat_timestamp <= 0)
+                            msuvis_product.set_product_timestamp(acquisition);
                         msuvis_product.set_proj_cfg_tle_timestamps(loadJsonFile(resources::getResourcePath(proj_cfg_path)), tle, vis1_reader.timestamps);
                         logger->info("MSU-GS VIS2 projection enabled (NORAD " + std::to_string(norad) + ")");
                     }
@@ -480,8 +513,8 @@ namespace elektro_arktika
                 rdas_options.trim_calibration_stripes = trim_calibration_stripes;
                 rdas_options.output_directory = dataset_dir;
                 rdas_options.product_source = sat_name;
-                rdas_options.vis1_timestamp = meanValidTimestamp(vis1_reader.timestamps);
-                rdas_options.vis2_timestamp = meanValidTimestamp(vis2_reader.timestamps);
+                rdas_options.vis1_timestamp = firstValidTimestamp(vis1_reader.timestamps);
+                rdas_options.vis2_timestamp = firstValidTimestamp(vis2_reader.timestamps);
                 rdas_options.dataset = &dataset;
 
                 const RDASProcessResult rdas_result = processRDASLayers(rdas_images, rdas_options);
