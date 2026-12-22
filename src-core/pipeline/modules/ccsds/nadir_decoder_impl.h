@@ -499,7 +499,7 @@ int rsCorrect(std::vector<uint8_t>& cadu, int interleaveDepth, bool dualBasis = 
 // Extend the set of validated conventional-basis codewords using posterior bit LLRs.
 // The posteriors describe the transmitted (randomised) payload, with positive meaning 1.
 unsigned rsRecoverConventional(std::vector<uint8_t>& cadu, const std::vector<float>& posterior,
-                               unsigned solved);
+                               unsigned solved, int interleaveDepth = 4, bool dualBasis = false);
 
 // Convenience: the specification's frame length and offsets.
 constexpr std::size_t kCaduPayloadBytes = kCaduBytes - 4;   // 1020
@@ -1280,11 +1280,11 @@ int rsCorrect(std::vector<uint8_t>& cadu, int interleaveDepth, bool dualBasis) {
 }
 
 unsigned rsRecoverConventional(std::vector<uint8_t>& cadu, const std::vector<float>& posterior,
-                               unsigned solved) {
-    if (cadu.size() != kCaduBytes || posterior.size() != 8 * cadu.size()) return solved;
-    for (int word = 0; word < kRsInterleaveDepth; ++word) {
+                               unsigned solved, int interleaveDepth, bool dualBasis) {
+    if (interleaveDepth < 1 || interleaveDepth > 8 || cadu.size() != 4u + kRsN * static_cast<unsigned>(interleaveDepth) || posterior.size() != 8 * cadu.size()) return solved;
+    for (int word = 0; word < interleaveDepth; ++word) {
         if (solved & (1u << word)) continue;
-        const auto byteIndex = [word](int index) { return 4 + index * kRsInterleaveDepth + word; };
+        const auto byteIndex = [word, interleaveDepth](int index) { return 4 + index * interleaveDepth + word; };
         std::array<uint8_t, kRsN> raw{};
         std::array<float, kRsN> certainty{};
         std::array<float, kRsN> ambiguity{};
@@ -1292,7 +1292,7 @@ unsigned rsRecoverConventional(std::vector<uint8_t>& cadu, const std::vector<flo
         double total = 0.0;
         for (int index = 0; index < kRsN; ++index) {
             const int byte = byteIndex(index);
-            raw[index] = cadu[byte];
+            raw[index] = dualBasis ? kFromDualBasis[cadu[byte]] : cadu[byte];
             order[index] = index;
             certainty[index] = std::numeric_limits<float>::infinity();
             for (int bit = 0; bit < 8; ++bit) {
@@ -1322,7 +1322,7 @@ unsigned rsRecoverConventional(std::vector<uint8_t>& cadu, const std::vector<flo
             double distance = 0.0;
             for (int index = 0; index < kRsN; ++index) {
                 const int byte = byteIndex(index);
-                const auto difference = raw[index] ^ code[index];
+                const auto difference = dualBasis ? kToDualBasis[raw[index]] ^ kToDualBasis[code[index]] : raw[index] ^ code[index];
                 for (int bit = 0; bit < 8; ++bit)
                     if (difference & (0x80 >> bit)) distance += std::abs(posterior[8 * byte + bit]);
             }
@@ -1338,7 +1338,7 @@ unsigned rsRecoverConventional(std::vector<uint8_t>& cadu, const std::vector<flo
             for (const int count : {12, 16, 20, 22, 24}) tryErasures(count);
         }
         if (!std::isfinite(bestDistance)) continue;
-        for (int index = 0; index < kRsN; ++index) cadu[byteIndex(index)] = best[index];
+        for (int index = 0; index < kRsN; ++index) cadu[byteIndex(index)] = dualBasis ? kToDualBasis[best[index]] : best[index];
         solved |= 1u << word;
     }
     return solved;

@@ -6,6 +6,8 @@
 #define NADIR_NOINLINE
 #endif
 #include <complex>
+#include <memory>
+#include <mutex>
 #include <cstdint>
 #include <cstddef>
 #include <vector>
@@ -146,7 +148,9 @@ private:
 
     // decimator
     std::vector<float> aaTaps_;
+    std::vector<float> aaDup_;
     std::vector<std::complex<float>> aaHist_;
+    bool decimateSample(std::complex<float> x, std::complex<float>& z);
     std::size_t aaPos_ = 0;
     int aaPhase_ = 0;
 
@@ -401,19 +405,45 @@ namespace nadirstation::dsp {
 namespace {
 constexpr float PI = 3.14159265358979323846f;
 
-inline void fft(std::vector<std::complex<float>>& a) {
-    // Twiddles from a table computed once per size in double precision.
-    const std::size_t n = a.size();
-    thread_local std::size_t tableSize = 0;
-    thread_local std::vector<std::complex<float>> twiddle;   // e^{-2 pi i k / n}, k < n/2
-    if (tableSize != n) {
-        twiddle.resize(n / 2);
+struct SpectrumTables {
+    SpectrumWindow shape;
+    std::vector<float> windowTable;
+    std::vector<std::complex<float>> twiddle;
+
+    SpectrumTables(std::size_t fftSize, SpectrumWindow window)
+        : shape(window), windowTable(fftSize), twiddle(fftSize / 2) {
+        for (std::size_t i = 0; i < fftSize; ++i) {
+            const float phase = 2.0f * PI * i / static_cast<float>(fftSize - 1);
+            float w = 1.0f;
+            switch (window) {
+            case SpectrumWindow::Hann: w = 0.5f - 0.5f * std::cos(phase); break;
+            case SpectrumWindow::Hamming: w = 0.54f - 0.46f * std::cos(phase); break;
+            case SpectrumWindow::Blackman: w = 0.42f - 0.5f * std::cos(phase) + 0.08f * std::cos(2.0f * phase); break;
+            case SpectrumWindow::Nuttall:
+                w = 0.355768f - 0.487396f * std::cos(phase) + 0.144232f * std::cos(2.0f * phase) - 0.012604f * std::cos(3.0f * phase); break;
+            case SpectrumWindow::Rectangular: break;
+            }
+            windowTable[i] = w;
+        }
+        const auto n = fftSize;
         for (std::size_t k = 0; k < n / 2; ++k) {
             const double ang = -2.0 * 3.141592653589793238462643383279502884 * static_cast<double>(k) / static_cast<double>(n);
             twiddle[k] = std::complex<float>(static_cast<float>(std::cos(ang)), static_cast<float>(std::sin(ang)));
         }
-        tableSize = n;
     }
+};
+
+std::shared_ptr<const SpectrumTables> spectrumTables(std::size_t size, SpectrumWindow shape) {
+    static std::mutex mutex;
+    static std::shared_ptr<const SpectrumTables> cached;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!cached || cached->windowTable.size() != size || cached->shape != shape)
+        cached = std::make_shared<SpectrumTables>(size, shape);
+    return cached;
+}
+
+inline void fft(std::vector<std::complex<float>>& a, const std::vector<std::complex<float>>& twiddle) {
+    const std::size_t n = a.size();
     for (std::size_t i = 1, j = 0; i < n; ++i) {
         std::size_t bit = n >> 1;
         for (; j & bit; bit >>= 1) j ^= bit;
@@ -500,35 +530,15 @@ inline std::vector<std::complex<float>> lowpass2(const std::vector<std::complex<
 inline std::vector<float> spectrumPower(const std::complex<float>* samples, std::size_t count, SpectrumWindow window) {
     const std::size_t fftSize = count;
     if (fftSize < 2 || (fftSize & (fftSize - 1))) return {};
-    // The window depends only on its size and shape, so it is computed once and reused (the same formulas as before, evaluated per call until now).
-    thread_local std::size_t windowSize = 0;
-    thread_local SpectrumWindow windowShape = SpectrumWindow::Rectangular;
-    thread_local std::vector<float> windowTable;
-    if (windowSize != fftSize || windowShape != window || windowTable.size() != fftSize) {
-        windowTable.assign(fftSize, 1.0f);
-        for (std::size_t i = 0; i < fftSize; ++i) {
-            const float phase = 2.0f * PI * i / static_cast<float>(fftSize - 1);
-            float w = 1.0f;
-            switch (window) {
-            case SpectrumWindow::Hann: w = 0.5f - 0.5f * std::cos(phase); break;
-            case SpectrumWindow::Hamming: w = 0.54f - 0.46f * std::cos(phase); break;
-            case SpectrumWindow::Blackman: w = 0.42f - 0.5f * std::cos(phase) + 0.08f * std::cos(2.0f * phase); break;
-            case SpectrumWindow::Nuttall:
-                w = 0.355768f - 0.487396f * std::cos(phase) + 0.144232f * std::cos(2.0f * phase) - 0.012604f * std::cos(3.0f * phase); break;
-            case SpectrumWindow::Rectangular: break;
-            }
-            windowTable[i] = w;
-        }
-        windowSize = fftSize;
-        windowShape = window;
-    }
+    const auto tables = spectrumTables(fftSize, window);
+    const auto& windowTable = tables->windowTable;
     std::vector<std::complex<float>> a(fftSize);
     for (std::size_t i = 0; i < fftSize; ++i) {
         const std::complex<float> x = samples[i];
         // One non-finite sample would make every bin NaN and the display blank.
         a[i] = (std::isfinite(x.real()) && std::isfinite(x.imag())) ? x * windowTable[i] : std::complex<float>{};
     }
-    fft(a);
+    fft(a, tables->twiddle);
     std::vector<float> power(fftSize);
     for (std::size_t i = 0; i < fftSize; ++i) {
         const std::size_t k = (i + fftSize / 2) & (fftSize - 1);
@@ -645,6 +655,56 @@ constexpr long long kUnlockedSymbolsBeforeReacquire = 50000;
 
 inline void fftInPlace(std::vector<std::complex<double>>& a) {
     const std::size_t n = a.size();
+    if (n < 2) return;
+    struct Plan {
+        std::size_t n = 0;
+        std::vector<std::size_t> bitrev;
+        std::vector<std::complex<double>> twiddles;
+    };
+    thread_local Plan plan;
+    if ((n & (n - 1)) == 0 && plan.n != n) {
+        plan.n = n;
+        plan.bitrev.resize(n);
+        for (std::size_t i = 0; i < n; ++i) plan.bitrev[i] = i;
+        for (std::size_t i = 1, j = 0; i < n; ++i) {
+            std::size_t bit = n >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            plan.bitrev[i] = j;
+        }
+        plan.twiddles.resize(n - 1);
+        std::size_t off = 0;
+        for (std::size_t len = 2; len <= n; len <<= 1) {
+            const std::size_t half = len >> 1;
+            const double ang = -2.0 * kPi / static_cast<double>(len);
+            for (std::size_t k = 0; k < half; ++k) {
+                plan.twiddles[off + k] = std::complex<double>(std::cos(ang * static_cast<double>(k)),
+                                                              std::sin(ang * static_cast<double>(k)));
+            }
+            off += half;
+        }
+    }
+    if ((n & (n - 1)) == 0) {
+        for (std::size_t i = 1; i < n; ++i) {
+            const std::size_t j = plan.bitrev[i];
+            if (i < j) std::swap(a[i], a[j]);
+        }
+        std::size_t off = 0;
+        for (std::size_t len = 2; len <= n; len <<= 1) {
+            const std::size_t half = len >> 1;
+            const std::complex<double>* tw = plan.twiddles.data() + off;
+            for (std::size_t i = 0; i < n; i += len) {
+                for (std::size_t k = 0; k < half; ++k) {
+                    const auto u = a[i + k];
+                    const auto v = a[i + k + half] * tw[k];
+                    a[i + k] = u + v;
+                    a[i + k + half] = u - v;
+                }
+            }
+            off += half;
+        }
+        return;
+    }
     for (std::size_t i = 1, j = 0; i < n; ++i) {
         std::size_t bit = n >> 1;
         for (; j & bit; bit >>= 1) j ^= bit;
@@ -759,8 +819,12 @@ inline void PskDemod::buildFilters() {
         const double transition = std::max(1e-3, (static_cast<double>(rate_) - 2.0 * edge) / inRate_);
         const int taps = std::clamp(static_cast<int>(std::ceil(6.0 / transition)), 4 * decim_ + 1, 255) | 1;
         aaTaps_ = windowedSinc(taps, 0.5 / decim_);
+        aaDup_.assign(2 * aaTaps_.size(), 0.0f);
+        for (std::size_t j = 0; j < aaTaps_.size(); ++j)
+            aaDup_[2 * j] = aaDup_[2 * j + 1] = aaTaps_[j];
     } else {
         aaTaps_.assign(1, 1.0f);
+        aaDup_.assign(2, 1.0f);
     }
     if (up_ > 1) {
         // Interpolation filter for zero-stuffing by up_: pass the original band, cut at the original Nyquist frequency; gain up_ so the stuffed zeros do not lower the level.
@@ -809,18 +873,22 @@ inline void PskDemod::buildFilters() {
         ppHalf_ = static_cast<int>(std::ceil(4.0 * sps_)) + 1;
         const int L = 2 * ppHalf_;
         ppTaps_.assign(static_cast<std::size_t>(kPhases) * static_cast<std::size_t>(L), 0.0f);
-        double norm = 0.0;
-        for (int j = 0; j < L; ++j) norm += rrcAt((ppHalf_ - 1 - j) / sps_, rrcAlpha_);
         ppTapsDup_.assign(static_cast<std::size_t>(kPhases) * static_cast<std::size_t>(2 * L), 0.0f);
         for (int p = 0; p < kPhases; ++p) {
             const double mu = static_cast<double>(p) / kPhases;
+            double norm = 0.0;
             for (int j = 0; j < L; ++j) {
-                const double off = (mu + (ppHalf_ - 1 - j)) / sps_;     // (t - sample time) in symbols
+                const double off = (mu + (ppHalf_ - 1 - j)) / sps_;
                 const double v = std::fabs(off) <= 4.0 ? rrcAt(off, rrcAlpha_) : 0.0;
-                const float fv = static_cast<float>(v / norm);
-                ppTaps_[static_cast<std::size_t>(p) * static_cast<std::size_t>(L) + static_cast<std::size_t>(j)] = fv;
-                ppTapsDup_[static_cast<std::size_t>(p) * static_cast<std::size_t>(2 * L) + static_cast<std::size_t>(2 * j)] = fv;
-                ppTapsDup_[static_cast<std::size_t>(p) * static_cast<std::size_t>(2 * L) + static_cast<std::size_t>(2 * j + 1)] = fv;
+                ppTaps_[static_cast<std::size_t>(p) * static_cast<std::size_t>(L) + static_cast<std::size_t>(j)] = static_cast<float>(v);
+                norm += v;
+            }
+            const float inv = norm > 0.0 ? static_cast<float>(1.0 / norm) : 1.0f;
+            for (int j = 0; j < L; ++j) {
+                const float scaled = ppTaps_[static_cast<std::size_t>(p) * static_cast<std::size_t>(L) + static_cast<std::size_t>(j)] * inv;
+                ppTaps_[static_cast<std::size_t>(p) * static_cast<std::size_t>(L) + static_cast<std::size_t>(j)] = scaled;
+                ppTapsDup_[static_cast<std::size_t>(p) * static_cast<std::size_t>(2 * L) + static_cast<std::size_t>(2 * j)] = scaled;
+                ppTapsDup_[static_cast<std::size_t>(p) * static_cast<std::size_t>(2 * L) + static_cast<std::size_t>(2 * j + 1)] = scaled;
             }
         }
     }
@@ -833,7 +901,7 @@ inline void PskDemod::buildFilters() {
 inline void PskDemod::reset() {
     upHist_.assign(up_ > 1 ? 2 * upLen_ + 4 : 0, {0, 0});
     upPos_ = 0;
-    aaHist_.assign(aaTaps_.size(), {0, 0});
+    aaHist_.assign(2 * aaTaps_.size(), {0, 0});
     aaPos_ = 0;
     aaPhase_ = 0;
     power_ = 1.0f;
@@ -844,7 +912,7 @@ inline void PskDemod::reset() {
     mfPos_ = 0;
     buf_.clear();
     base_ = 0.0;
-    next_ = 2.0;
+    next_ = filterFirstActive_ && !ppTaps_.empty() ? static_cast<double>(ppHalf_ + 1) : 2.0;
     period_ = sps_;
     midNext_ = false;
     prevSym_ = mid_ = {0, 0};
@@ -888,7 +956,7 @@ inline void PskDemod::acquire() {
     mfPos_ = 0;
     buf_.clear();
     base_ = 0.0;
-    next_ = 2.0;
+    next_ = filterFirstActive_ && !ppTaps_.empty() ? static_cast<double>(ppHalf_ + 1) : 2.0;
     period_ = sps_;
     midNext_ = false;
     prevSym_ = mid_ = {0.0f, 0.0f};
@@ -898,12 +966,42 @@ inline void PskDemod::acquire() {
     ++acquisitions_;
 }
 
+inline bool PskDemod::decimateSample(std::complex<float> x, std::complex<float>& z) {
+    const std::size_t aaN = aaTaps_.size();
+    aaHist_[aaPos_] = x;
+    aaHist_[aaPos_ + aaN] = x;
+    aaPos_ = (aaPos_ + 1) % aaN;
+    if (++aaPhase_ < decim_) return false;
+    aaPhase_ = 0;
+    float re = 0.0f, im = 0.0f;
+    std::size_t k = 0;
+#if defined(__SSE2__)
+    __m128 sums = _mm_setzero_ps();
+    const auto* samples = reinterpret_cast<const float*>(aaHist_.data() + aaPos_);
+    for (; k + 1 < aaN; k += 2) {
+        sums = _mm_add_ps(sums, _mm_mul_ps(_mm_loadu_ps(samples + 2 * k),
+                                           _mm_loadu_ps(aaDup_.data() + 2 * k)));
+    }
+    alignas(16) float lanes[4];
+    _mm_store_ps(lanes, sums);
+    re = lanes[0] + lanes[2];
+    im = lanes[1] + lanes[3];
+#endif
+    for (; k < aaN; ++k) {
+        const auto sample = aaHist_[aaPos_ + k];
+        re += sample.real() * aaTaps_[k];
+        im += sample.imag() * aaTaps_[k];
+    }
+    z = {re, im};
+    return true;
+}
+
 inline std::complex<float> PskDemod::interpolate(double t) const {
     if (filterFirstActive_ && !ppTaps_.empty()) {
         const double ft = std::floor(t);
         const long long i = static_cast<long long>(ft - base_);
         const int L = 2 * ppHalf_;
-        const int p = std::min(kPhases - 1, static_cast<int>((t - ft) * kPhases));
+        const int p = std::clamp(static_cast<int>((t - ft) * kPhases), 0, kPhases - 1);
         const float* h = ppTaps_.data() + static_cast<std::size_t>(p) * static_cast<std::size_t>(L);
         const long long first = i - ppHalf_ + 1;
         float re = 0.0f, im = 0.0f;
@@ -950,7 +1048,6 @@ inline DPSKResult PskDemod::process(const std::vector<std::complex<float>>& iq) 
     }
     out.symbols.reserve(static_cast<std::size_t>(static_cast<double>(iq.size()) / (decim_ * sps_)) + 8);
 
-    const std::size_t aaN = aaTaps_.size();
     for (const auto& x : iq) {
         if (up_ > 1) {
             // 0b.
@@ -983,20 +1080,9 @@ inline DPSKResult PskDemod::process(const std::vector<std::complex<float>>& iq) 
             if (++upPos_ == L) upPos_ = 0;
             continue;
         }
-        // 1. decimation
         std::complex<float> z;
         if (decim_ > 1) {
-            aaHist_[aaPos_] = x;
-            aaPos_ = (aaPos_ + 1) % aaN;
-            if (++aaPhase_ < decim_) continue;
-            aaPhase_ = 0;
-            std::complex<float> acc{0, 0};
-            std::size_t idx = aaPos_;
-            for (std::size_t k = 0; k < aaN; ++k) {
-                acc += aaHist_[idx] * aaTaps_[k];
-                if (++idx == aaN) idx = 0;
-            }
-            z = acc;
+            if (!decimateSample(x, z)) continue;
         } else {
             z = x;
         }
@@ -1023,7 +1109,6 @@ inline std::vector<std::complex<float>> PskDemod::front(const std::vector<std::c
         z *= 1.0f / std::sqrt(std::max(power_, 1e-20f));
         out.push_back(z);
     };
-    const std::size_t aaN = aaTaps_.size();
     for (const auto& x : iq) {
         if (up_ > 1) {
             const std::size_t L = upLen_;
@@ -1056,17 +1141,7 @@ inline std::vector<std::complex<float>> PskDemod::front(const std::vector<std::c
         }
         std::complex<float> z;
         if (decim_ > 1) {
-            aaHist_[aaPos_] = x;
-            aaPos_ = (aaPos_ + 1) % aaN;
-            if (++aaPhase_ < decim_) continue;
-            aaPhase_ = 0;
-            std::complex<float> acc{0, 0};
-            std::size_t idx = aaPos_;
-            for (std::size_t k = 0; k < aaN; ++k) {
-                acc += aaHist_[idx] * aaTaps_[k];
-                if (++idx == aaN) idx = 0;
-            }
-            z = acc;
+            if (!decimateSample(x, z)) continue;
         } else {
             z = x;
         }
@@ -1116,7 +1191,16 @@ inline const std::array<float, kNcoFastSize + 1> &nadirNcoCosineTable() {
 }
 }
 
-namespace { inline std::complex<float> ncoConj(double phase); }
+namespace {
+inline double nadirWrapPi(double p) {
+    if (p > kPi || p < -kPi) {
+        if (p > 4.0 * kPi || p < -4.0 * kPi) p = std::remainder(p, 2.0 * kPi);
+        else { while (p > kPi) p -= 2.0 * kPi; while (p < -kPi) p += 2.0 * kPi; }
+    }
+    return p;
+}
+inline std::complex<float> ncoConj(double phase);
+}
 
 inline DPSKResult PskDemod::processFastBpskFilterFirst(const std::vector<std::complex<float>>& iq) {
     DPSKResult out;
@@ -1198,7 +1282,8 @@ inline DPSKResult PskDemod::processFastBpskFilterFirst(const std::vector<std::co
             {
                 mid = sV; midNext = false; next += 0.5 * period; continue;
             }
-            const double ncoAngle = phase < 0.0 ? phase + 2.0 * kPi : phase;
+            const double ncoPhase = phase - freq * (bufEnd - next);
+            const double ncoAngle = ncoPhase < 0.0 ? ncoPhase + 2.0 * kPi : ncoPhase;
             const double ncoIndex = ncoAngle * (kNcoFastSize / (2.0 * kPi));
             const int ncoII = static_cast<int>(ncoIndex);
             const float ncoF = static_cast<float>(ncoIndex - ncoII);
@@ -1349,7 +1434,8 @@ NADIR_AVX2_TARGET inline DPSKResult PskDemod::processFastBpskFilterFirstAvx2(con
                 }
                 sV = {re, im};
             }
-            const float ncoAngle = phase < 0.0 ? static_cast<float>(phase + 2.0 * kPi) : static_cast<float>(phase);
+            const double ncoPhase = phase - freq * (bufEnd - next);
+            const float ncoAngle = ncoPhase < 0.0 ? static_cast<float>(ncoPhase + 2.0 * kPi) : static_cast<float>(ncoPhase);
             const float ncoIndex = ncoAngle * (kNcoFastSize / 6.283185307179586f);
             const int ncoII = static_cast<int>(ncoIndex);
             const float ncoF = ncoIndex - ncoII;
@@ -1514,7 +1600,8 @@ NADIR_AVX2_TARGET inline DPSKResult PskDemod::processFastBpskFilterFirstAvx2T(co
                 }
                 sV = {re, im};
             }
-            const float ncoAngle = phase < 0.0 ? static_cast<float>(phase + 2.0 * kPi) : static_cast<float>(phase);
+            const double ncoPhase = phase - freq * (bufEnd - next);
+            const float ncoAngle = ncoPhase < 0.0 ? static_cast<float>(ncoPhase + 2.0 * kPi) : static_cast<float>(ncoPhase);
             const float ncoIndex = ncoAngle * (kNcoFastSize / 6.283185307179586f);
             const int ncoII = static_cast<int>(ncoIndex);
             const float ncoF = ncoIndex - ncoII;
@@ -1749,7 +1836,10 @@ inline void PskDemod::track(std::complex<float> z, DPSKResult& out) {
     const double ahead = filterFirstActive_ ? static_cast<double>(ppHalf_) + 1.0 : 2.0;
     while (next_ + ahead < base_ + static_cast<double>(buf_.size())) {
         std::complex<float> s = interpolate(next_);
-        if (filterFirstActive_) s *= ncoConj(phase_);
+        if (filterFirstActive_) {
+            const double dt = (base_ + static_cast<double>(buf_.size())) - next_;
+            s *= ncoConj(nadirWrapPi(phase_ - freq_ * dt));
+        }
         if (midNext_) {
             mid_ = s;
             midNext_ = false;
@@ -1928,7 +2018,8 @@ inline void QpskDemod::reset() {
     bufLen_ = 0;
     base_ = 0.0;
     bufEnd_ = 0.0;
-    next_ = static_cast<double>(half_ + 2) + timingOffset_;
+    next_ = std::max(static_cast<double>(half_ + 2) + timingOffset_,
+                     static_cast<double>(half_) + std::ceil(0.5 * sps_ * (1.0 + clampFrac_)));
     period_ = sps_;
     aheadTail_ = static_cast<double>(mfTaps_ - half_) + 4.0;
     lookAhead_ = oqpsk_ ? 0.5 * period_ + 1.0 : 0.0;
@@ -1986,7 +2077,8 @@ inline void QpskDemod::acquire() {
     bufLen_ = 0;
     base_ = 0.0;
     bufEnd_ = 0.0;
-    next_ = static_cast<double>(half_ + 2) + timingOffset_;
+    next_ = std::max(static_cast<double>(half_ + 2) + timingOffset_,
+                     static_cast<double>(half_) + std::ceil(0.5 * sps_ * (1.0 + clampFrac_)));
     period_ = sps_;
     lookAhead_ = oqpsk_ ? 0.5 * period_ + 1.0 : 0.0;
     sampleTrigger_ = next_ + lookAhead_ + aheadTail_;
@@ -2056,7 +2148,8 @@ inline void QpskDemod::acquireOqpsk() {
 }
 
 inline void QpskDemod::pruneBuf() {
-    const double keepFrom = bufLen_ > 16384 ? std::floor(next_) - static_cast<double>(half_) - 4.0 : base_;
+    const double minHist = static_cast<double>(half_) + std::ceil(0.5 * periodMax_) + 4.0;
+    const double keepFrom = bufLen_ > 16384 ? std::floor(next_) - minHist : base_;
     if (keepFrom - base_ > 16384.0) {
         const std::size_t drop = static_cast<std::size_t>(keepFrom - base_);
         const std::size_t remain = bufLen_ - drop;
@@ -2261,13 +2354,29 @@ NADIR_AVX2_INLINE void qpskDotPairAvx2(const float* xr, const float* xi, const f
 
 #endif
 
+NADIR_NOINLINE static void qpskMfEdge(const float* re, const float* im, const float* h, long first, int taps, std::size_t len, float& outRe, float& outIm) {
+    outRe = 0.0f; outIm = 0.0f;
+    for (int j = 0; j < taps; ++j) {
+        const long idx = first + j;
+        if (idx < 0 || static_cast<std::size_t>(idx) >= len) continue;
+        outRe += re[idx] * h[j];
+        outIm += im[idx] * h[j];
+    }
+}
+
 NADIR_FORCEINLINE void QpskDemod::mfPair(double t, float& re, float& im) const {
     const double ft = static_cast<double>(static_cast<long long>(t));
     const double mu = t - ft;
     const long first = static_cast<long>(ft - base_) - half_;
     const int taps = mfTaps_;
-    const int r = static_cast<int>(mu * kPhases + 0.5);
+    int r = static_cast<int>(mu * kPhases + 0.5);
+    if (r > kPhases) r = kPhases;
+    if (r < 0) r = 0;
     const float* h = poly_.data() + static_cast<std::size_t>(r) * taps;
+    if (__builtin_expect(first < 0 || static_cast<long>(first) + taps > static_cast<long>(bufLen_), 0)) {
+        qpskMfEdge(bufRe_.data(), bufIm_.data(), h, first, taps, bufLen_, re, im);
+        return;
+    }
     re = qpskDotTaps(bufRe_.data() + first, h, taps);
     im = qpskDotTaps(bufIm_.data() + first, h, taps);
 }
@@ -2277,8 +2386,15 @@ NADIR_FORCEINLINE float QpskDemod::mfRe(double t) const {
     const double mu = t - ft;
     const long first = static_cast<long>(ft - base_) - half_;
     const int taps = mfTaps_;
-    const int r = static_cast<int>(mu * kPhases + 0.5);
+    int r = static_cast<int>(mu * kPhases + 0.5);
+    if (r > kPhases) r = kPhases;
+    if (r < 0) r = 0;
     const float* h = poly_.data() + static_cast<std::size_t>(r) * taps;
+    if (__builtin_expect(first < 0 || static_cast<long>(first) + taps > static_cast<long>(bufLen_), 0)) {
+        float re, im;
+        qpskMfEdge(bufRe_.data(), bufIm_.data(), h, first, taps, bufLen_, re, im);
+        return re;
+    }
     return qpskDotTaps(bufRe_.data() + first, h, taps);
 }
 
@@ -2287,8 +2403,15 @@ NADIR_FORCEINLINE float QpskDemod::mfIm(double t) const {
     const double mu = t - ft;
     const long first = static_cast<long>(ft - base_) - half_;
     const int taps = mfTaps_;
-    const int r = static_cast<int>(mu * kPhases + 0.5);
+    int r = static_cast<int>(mu * kPhases + 0.5);
+    if (r > kPhases) r = kPhases;
+    if (r < 0) r = 0;
     const float* h = poly_.data() + static_cast<std::size_t>(r) * taps;
+    if (__builtin_expect(first < 0 || static_cast<long>(first) + taps > static_cast<long>(bufLen_), 0)) {
+        float re, im;
+        qpskMfEdge(bufRe_.data(), bufIm_.data(), h, first, taps, bufLen_, re, im);
+        return im;
+    }
     return qpskDotTaps(bufIm_.data() + first, h, taps);
 }
 
