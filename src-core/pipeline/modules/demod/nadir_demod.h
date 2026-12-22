@@ -32,6 +32,11 @@
 #define NADIR_AVX2_TARGET
 #define NADIR_AVX2_INLINE inline
 #endif
+#if defined(__GNUC__) || defined(__clang__)
+#define NADIR_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define NADIR_UNLIKELY(x) (x)
+#endif
 
 namespace nadirstation::dsp {
 #if defined(NADIR_AVX2_DISPATCH)
@@ -2373,7 +2378,7 @@ NADIR_FORCEINLINE void QpskDemod::mfPair(double t, float& re, float& im) const {
     if (r > kPhases) r = kPhases;
     if (r < 0) r = 0;
     const float* h = poly_.data() + static_cast<std::size_t>(r) * taps;
-    if (__builtin_expect(first < 0 || static_cast<long>(first) + taps > static_cast<long>(bufLen_), 0)) {
+    if (NADIR_UNLIKELY(first < 0 || static_cast<long>(first) + taps > static_cast<long>(bufLen_))) {
         qpskMfEdge(bufRe_.data(), bufIm_.data(), h, first, taps, bufLen_, re, im);
         return;
     }
@@ -2390,7 +2395,7 @@ NADIR_FORCEINLINE float QpskDemod::mfRe(double t) const {
     if (r > kPhases) r = kPhases;
     if (r < 0) r = 0;
     const float* h = poly_.data() + static_cast<std::size_t>(r) * taps;
-    if (__builtin_expect(first < 0 || static_cast<long>(first) + taps > static_cast<long>(bufLen_), 0)) {
+    if (NADIR_UNLIKELY(first < 0 || static_cast<long>(first) + taps > static_cast<long>(bufLen_))) {
         float re, im;
         qpskMfEdge(bufRe_.data(), bufIm_.data(), h, first, taps, bufLen_, re, im);
         return re;
@@ -2407,7 +2412,7 @@ NADIR_FORCEINLINE float QpskDemod::mfIm(double t) const {
     if (r > kPhases) r = kPhases;
     if (r < 0) r = 0;
     const float* h = poly_.data() + static_cast<std::size_t>(r) * taps;
-    if (__builtin_expect(first < 0 || static_cast<long>(first) + taps > static_cast<long>(bufLen_), 0)) {
+    if (NADIR_UNLIKELY(first < 0 || static_cast<long>(first) + taps > static_cast<long>(bufLen_))) {
         float re, im;
         qpskMfEdge(bufRe_.data(), bufIm_.data(), h, first, taps, bufLen_, re, im);
         return im;
