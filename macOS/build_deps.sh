@@ -52,7 +52,7 @@ python3 -m venv venv
 source venv/bin/activate
 pip3 install mako
 
-build_args="-DCMAKE_INSTALL_PREFIX=$output_dir -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=$osx_target -DCMAKE_MACOSX_RPATH=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+build_args="-DCMAKE_INSTALL_PREFIX=$output_dir -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=$osx_target -DCMAKE_MACOSX_RPATH=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_FIND_FRAMEWORK=LAST"
 standard_include="$output_dir/include"
 standard_lib="$output_dir/lib"
 libusb_include="$HOMEBREW_LIB/opt/libusb/include/libusb-1.0"
@@ -146,7 +146,11 @@ git clone https://github.com/analogdevicesinc/libiio
 cd libiio
 git checkout a0eca0d
 mkdir build && cd build
-cmake $build_args -DWITH_IIOD=OFF -DOSX_FRAMEWORK=OFF -DWITH_TESTS=OFF -DWITH_ZSTD=ON ..
+# Link the SDK's libxml2 (/usr/lib/libxml2.2.dylib, always present) instead of
+# whatever conda/MacPorts libxml2 is on PATH, which drags in versioned ICU libs
+# that are not shipped with us and break when that env updates.
+sdk_path=$(xcrun --show-sdk-path)
+cmake $build_args -DCMAKE_IGNORE_PREFIX_PATH="$CONDA_PREFIX;/opt/local" -DLIBXML2_LIBRARY=$sdk_path/usr/lib/libxml2.tbd -DLIBXML2_INCLUDE_DIR=$sdk_path/usr/include/libxml2 -DWITH_IIOD=OFF -DOSX_FRAMEWORK=OFF -DWITH_TESTS=OFF -DWITH_ZSTD=ON ..
 make -j$(sysctl -n hw.logicalcpu)
 make install
 cd ../..

@@ -2,8 +2,12 @@ cmake_minimum_required(VERSION 3.12)
 project(plutosdr_sdr_support)
 
 
-find_library(IIO_LIBRARY iio)
-find_library(AD9361_LIBRARY ad9361)
+# Prefer the libiio/libad9361 built by build_deps.sh over a system-wide ADI
+# framework install: macOS searches frameworks first by default, and those
+# carry their own (often stale) rpaths.
+set(CMAKE_FIND_FRAMEWORK LAST)
+find_library(IIO_LIBRARY iio HINTS ${CMAKE_SOURCE_DIR}/deps/lib)
+find_library(AD9361_LIBRARY ad9361 HINTS ${CMAKE_SOURCE_DIR}/deps/lib)
 
 if((IIO_LIBRARY AND AD9361_LIBRARY) OR ANDROID)
     message("Building with PlutoSDR support")
