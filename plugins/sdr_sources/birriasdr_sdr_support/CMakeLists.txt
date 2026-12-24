@@ -1,8 +1,13 @@
 cmake_minimum_required(VERSION 3.12)
 project(birriasdr_sdr_support)
 
-find_path(BIRRIASDR_INCLUDE_DIR birriasdr.h)
-find_library(BIRRIASDR_LIBRARY birriasdr)
+# Prefer the repository's bundled dependency when it is present.  This avoids
+# silently selecting a system copy with an incompatible ABI and also makes a
+# previously configured build recover after the dependency is installed.
+find_path(BIRRIASDR_INCLUDE_DIR birriasdr.h
+    HINTS "${CMAKE_SOURCE_DIR}/deps/include")
+find_library(BIRRIASDR_LIBRARY birriasdr
+    HINTS "${CMAKE_SOURCE_DIR}/deps/lib" "${CMAKE_SOURCE_DIR}/deps/lib64")
 
 if(BIRRIASDR_INCLUDE_DIR AND BIRRIASDR_LIBRARY)
     message("Building with BirriaSDR support")

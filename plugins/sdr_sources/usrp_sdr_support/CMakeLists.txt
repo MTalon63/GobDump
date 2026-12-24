@@ -30,7 +30,14 @@ if(ANDROID AND TARGET uhd)
     target_link_options(usrp_sdr_support PRIVATE -Wl,-s)
     install(TARGETS usrp_sdr_support DESTINATION ${CMAKE_INSTALL_LIBDIR}/gobdump/plugins)
 else()
-    find_library(UHD_LIBRARY uhd)
+    # Prefer the repository's bundled UHD when it exists.  CMAKE_PREFIX_PATH is
+    # normally sufficient, but an earlier failed configure can leave a cached
+    # (or empty) result in find_library(), so make the intended location
+    # explicit as well.
+    find_library(UHD_LIBRARY uhd
+        HINTS
+            "${CMAKE_SOURCE_DIR}/deps/lib"
+            "${CMAKE_SOURCE_DIR}/deps/lib64")
 
     if(UHD_LIBRARY)
         message("Building with USRP support")

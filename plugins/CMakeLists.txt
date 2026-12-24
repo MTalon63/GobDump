@@ -395,8 +395,9 @@ if(UNIX AND NOT APPLE AND NOT ANDROID AND GOBDUMP_AUTO_BUILD_DEPS)
       WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
       RESULT_VARIABLE _gobdump_uhd_result)
     if(NOT _gobdump_uhd_result EQUAL 0)
-      message(WARNING "Bundled dependency build failed, USRP and BirriaSDR support will be skipped. "
-                      "Run linux/build_deps.sh manually for details.")
+      message(FATAL_ERROR "Bundled dependency build failed. USRP and BirriaSDR support cannot be configured. "
+                          "Run linux/build_deps.sh manually for details, or configure with "
+                          "-DGOBDUMP_AUTO_BUILD_DEPS=OFF to skip bundled dependencies.")
     endif()
   endif()
 elseif(APPLE AND NOT EXISTS "${CMAKE_SOURCE_DIR}/deps")
