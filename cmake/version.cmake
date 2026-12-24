@@ -51,6 +51,17 @@ execute_process(
     OUTPUT_STRIP_TRAILING_WHITESPACE
 )
 
+# An archive checkout (or another source tree without usable git metadata) has
+# no commit hash. Keep the package version valid for Debian instead of producing
+# a trailing '-' or a version that starts with '-'.
+if(GIT_HASH STREQUAL "")
+    if(NOT "$ENV{GITHUB_SHA}" STREQUAL "")
+        string(SUBSTRING "$ENV{GITHUB_SHA}" 0 7 GIT_HASH)
+    else()
+        set(GIT_HASH "0")
+    endif()
+endif()
+
 # GitHub Actions tag builds can have a shallow checkout without the tag ref.
 if(GIT_HAS_TAG STREQUAL "" AND "$ENV{GITHUB_REF_TYPE}" STREQUAL "tag")
     set(GIT_HAS_TAG "$ENV{GITHUB_REF_NAME}")
