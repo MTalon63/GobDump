@@ -43,11 +43,23 @@ else()
         # dev box) and a header/library version mismatch shows up much later as a jump into
         # garbage inside libuhd when a device is opened.
         get_filename_component(_uhd_lib_real "${UHD_LIBRARY}" REALPATH)
+        get_filename_component(_uhd_lib_dir "${_uhd_lib_real}" DIRECTORY)
         get_filename_component(_uhd_deps_real "${CMAKE_SOURCE_DIR}/deps" REALPATH)
         string(FIND "${_uhd_lib_real}" "${_uhd_deps_real}/" _uhd_lib_in_deps)
         if(_uhd_lib_in_deps EQUAL 0 AND EXISTS "${_uhd_deps_real}/include/uhd/version.hpp")
-            message("Using USRP headers from ${_uhd_deps_real}/include")
-            target_include_directories(usrp_sdr_support PUBLIC "${_uhd_deps_real}/include")
+            set(_uhd_include_dir "${_uhd_deps_real}/include")
+        else()
+            # UHD may be installed outside the system prefixes (e.g. in a Conda
+            # environment), while CMake can still find its library. Search the
+            # matching prefix too so we don't compile against unrelated headers.
+            find_path(_uhd_include_dir uhd.h
+                HINTS "${_uhd_lib_dir}/../include" "${_uhd_lib_dir}/../../include")
+        endif()
+        if(_uhd_include_dir)
+            message("Using USRP headers from ${_uhd_include_dir}")
+            target_include_directories(usrp_sdr_support PUBLIC "${_uhd_include_dir}")
+        else()
+            message(FATAL_ERROR "UHD library found at ${UHD_LIBRARY}, but uhd.h was not found alongside it")
         endif()
 
         if(MSVC)
