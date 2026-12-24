@@ -252,5 +252,29 @@
                 }
             }
         }
+    },
+    "dvbs2_vcm_test": {
+        "name": "DVB-S2 VCM Test",
+        "live": [1],
+        "parameters": {
+            "symbolrate": {"type": "int", "value": 1e6, "name": "Symbolrate", "description": "DVB-S2 symbol rate"}
+        },
+        "work": {
+            "baseband": {},
+            "bbframe": {
+                "module": "dvbs2_demod",
+                "parameters": {"symbolrate": 1e6, "rrc_alpha": 0.1, "pll_bw": 0.002, "clock_alpha": 0.0003, "vcm": true}
+            },
+            "ts": {"module": "dvbs2_ts_extractor", "parameters": {"vcm": true}},
+            "net": {
+                "module": "network_server",
+                "parameters": {
+                    "server_mode": "udp_send",
+                    "server_address": "127.0.0.1",
+                    "server_port": 8888,
+                    "pkt_size": 1316
+                }
+            }
+        }
     }
 }

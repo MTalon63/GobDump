@@ -83,6 +83,12 @@ namespace dvbs2
         BBFrameTSParser(int bbframe_size);
         ~BBFrameTSParser();
 
+        void setFrameSize(int bbframe_size)
+        {
+            kbch = bbframe_size;
+            max_dfl = kbch - 80;
+        }
+
         int work(uint8_t *bbframe, int cnt, uint8_t *tsframes, int buffer_outsize); // TSFrame should be at least as big as bbframe to be safe
     };
 }

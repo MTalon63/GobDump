@@ -3,6 +3,9 @@
 #include "common/dsp/block.h"
 #include "s2_defs.h"
 #include <atomic>
+#include <deque>
+#include <mutex>
+#include <vector>
 
 /*
 PLHeader synchronization, for DVB-S2 clock-recovered symbols
@@ -24,6 +27,8 @@ namespace dvbs2
                 work2();
         }
         void work2();
+        void work_vcm();
+        bool input_finished = false;
 
         s2_sof sof;
         s2_plscodes pls;
@@ -44,13 +49,15 @@ namespace dvbs2
     public:
         int slot_number;
         int raw_frame_size;
+        bool vcm = false;
+        S2FrameCodeQueue pls_codes;
 
         int current_position = -1;
         float thresold = 0.6;
         // float freq = 0;
 
     public:
-        S2PLSyncBlock(std::shared_ptr<dsp::stream<complex_t>> input, int slot_number, bool pilots);
+        S2PLSyncBlock(std::shared_ptr<dsp::stream<complex_t>> input, int slot_number, bool pilots, bool vcm = false);
         ~S2PLSyncBlock();
 
         void start()

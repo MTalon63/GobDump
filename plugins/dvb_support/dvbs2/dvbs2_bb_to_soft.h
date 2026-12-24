@@ -6,6 +6,7 @@
 #include "codings/dvb-s2/s2_scrambling.h"
 #include "codings/dvb-s2/s2_deinterleaver.h"
 #include "utils/binary.h"
+#include <array>
 
 /*
 DVB-S2 PLL, meant to frequency & phase-recover
@@ -20,6 +21,13 @@ namespace dvbs2
         dvbs2::S2Scrambling descrambler;
 
         int8_t *soft_slots_buffer;
+        std::array<std::shared_ptr<dsp::constellation_t>, 128> vcm_constellations;
+        std::array<std::shared_ptr<dvbs2::S2Deinterleaver>, 128> vcm_deinterleavers;
+
+    public:
+        bool vcm = false;
+        S2FrameCodeQueue *frame_codes = nullptr;
+        S2FrameCodeQueue output_codes;
 
         void work();
 
@@ -50,6 +58,12 @@ namespace dvbs2
 
     public:
         S2BBToSoft(std::shared_ptr<dsp::stream<complex_t>> input);
+        void setVcmConfig(int code, std::shared_ptr<dsp::constellation_t> value, std::shared_ptr<dvbs2::S2Deinterleaver> deinterleaver)
+        {
+            vcm_constellations[code] = std::move(value);
+            vcm_deinterleavers[code] = std::move(deinterleaver);
+        }
+        std::shared_ptr<dsp::constellation_t> getVcmConstellation(int code) { return vcm_constellations[code]; }
         ~S2BBToSoft();
     };
 }

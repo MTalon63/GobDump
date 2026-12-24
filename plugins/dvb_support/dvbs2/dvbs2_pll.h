@@ -3,6 +3,7 @@
 #include "common/dsp/block.h"
 #include "s2_defs.h"
 #include "common/dsp/demod/constellation.h"
+#include <array>
 
 /*
 DVB-S2 PLL, meant to frequency & phase-recover
@@ -24,8 +25,12 @@ namespace dvbs2
         void work();
 
         int pilot_cnt = 0;
+        std::array<std::shared_ptr<dsp::constellation_t>, 128> vcm_constellations;
 
     public:
+        bool vcm = false;
+        S2FrameCodeQueue *frame_codes = nullptr;
+        S2FrameCodeQueue output_codes;
         int pls_code;
         int frame_slot_count;
         bool pilots;
@@ -47,6 +52,8 @@ namespace dvbs2
         }
 
         std::shared_ptr<dsp::constellation_t> constellation;
+        void setVcmConfig(int code, std::shared_ptr<dsp::constellation_t> value) { vcm_constellations[code] = std::move(value); }
+        std::shared_ptr<dsp::constellation_t> getVcmConstellation(int code) { return vcm_constellations[code]; }
         dsp::constellation_t constellation_pilots = dsp::constellation_t(dsp::QPSK);
 
     public:

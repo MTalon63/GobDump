@@ -90,7 +90,8 @@ namespace dsp
         {
             if (const_bits == 5 || !v.valid())
             {
-                demod_soft_calc(sample, bits, phase_error);
+                // 32APSK has no LUT, but it still needs the tracked noise power or every LLR saturates.
+                demod_soft_calc(sample, bits, phase_error, current_npwr);
                 return;
             }
             int x = (int)(sample.real * v.scale + v.bias);

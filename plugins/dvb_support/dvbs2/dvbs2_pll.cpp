@@ -49,8 +49,29 @@ namespace dvbs2
         }
 
         const NcoTable &nco = nco_table();
-        auto _lut = constellation->acquire_lut_view();
-        for (int i = 0; i < (frame_slot_count + 1) * 90 + pilot_cnt * 36; i++)
+        int active_slots = frame_slot_count;
+        int active_pilots = pilot_cnt;
+        int active_code = pls_code;
+        auto active_constellation = constellation;
+        if (vcm)
+        {
+            active_code = frame_codes ? frame_codes->pop() : -1;
+            if (active_code >= 0 && (active_code >> 2) != 0)
+                active_slots = s2_frame_slots(active_code);
+            if (active_code < 0 || (active_code >> 2) == 0 || active_slots <= 0 || active_code >= 128 || !vcm_constellations[active_code])
+            {
+                // Dummy or undecodable frame: keep the NCO running across it, or
+                // the next frame starts with freq * nsamples of phase error.
+                phase = fmodf(phase + freq * nsamples, 2 * M_PI);
+                input_stream->flush();
+                return;
+            }
+            active_pilots = ((active_code & 1) && active_slots > 16) ? (active_slots - 1) / 16 : 0;
+            if (vcm_constellations[active_code])
+                active_constellation = vcm_constellations[active_code];
+        }
+        auto _lut = active_constellation->acquire_lut_view();
+        for (int i = 0; i < (active_slots + 1) * 90 + active_pilots * 36; i++)
         {
             float ph = phase;
             if (ph < 0.0f)
@@ -69,7 +90,7 @@ namespace dvbs2
             float error = 0;
             if (i >= 90)
             {
-                constellation->demod_soft_lut_view(_lut, tmp_val, nullptr, &error);
+                active_constellation->demod_soft_lut_view(_lut, tmp_val, nullptr, &error);
                 output_stream->writeBuf[i] = tmp_val;
             }
             else
@@ -77,7 +98,7 @@ namespace dvbs2
                 if (i < 26) // Use known symbols for SOF
                     error = (tmp_val * sof.symbols[i].conj()).arg();
                 else // And also use known Modcod and config to synchronize onto the PLS
-                    error = (tmp_val * pls.symbols[pls_code][i - 26].conj()).arg();
+                    error = (tmp_val * pls.symbols[active_code][i - 26].conj()).arg();
 
                 // We're done, convert to proper 45 degs BPSK
                 output_stream->writeBuf[i] = (i & 1) ? complex_t(-tmp_val.real, tmp_val.imag) : complex_t(tmp_val.imag, tmp_val.real);
@@ -101,6 +122,8 @@ namespace dvbs2
         }
 
         input_stream->flush();
-        output_stream->swap(nsamples);
+        if (vcm)
+            output_codes.push(active_code);
+        output_stream->swap(vcm ? (active_slots + 1) * 90 + active_pilots * 36 : nsamples);
     }
 }

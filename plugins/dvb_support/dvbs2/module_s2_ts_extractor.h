@@ -9,6 +9,7 @@ namespace dvbs2
     {
     protected:
         int bbframe_size;
+        bool vcm = false;
 
         std::ifstream data_in;
         std::ofstream data_out;
@@ -26,7 +27,7 @@ namespace dvbs2
     public:
         static std::string getID();
         virtual std::string getIDM() { return getID(); };
-        static nlohmann::json getParams() { return {}; } // TODOREWORK
+        static nlohmann::json getParams() { return {{"vcm", false}}; } // TODOREWORK
         static std::shared_ptr<ProcessingModule> getInstance(std::string input_file, std::string output_file_hint, nlohmann::json parameters);
     };
 } // namespace dvbs2

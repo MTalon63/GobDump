@@ -4,8 +4,8 @@
 
 namespace dvbs2
 {
-    S2PLSyncBlock::S2PLSyncBlock(std::shared_ptr<dsp::stream<complex_t>> input, int slot_number, bool pilots)
-        : Block(input), slot_number(slot_number)
+    S2PLSyncBlock::S2PLSyncBlock(std::shared_ptr<dsp::stream<complex_t>> input, int slot_number, bool pilots, bool vcm)
+        : Block(input), slot_number(slot_number), vcm(vcm)
     {
         ring_buffer.init(10000000);
 
@@ -28,6 +28,8 @@ namespace dvbs2
             logger->info("Pilots size (PLSYNC) : %d", raw_frame_size);
         }
 
+        if (vcm)
+            raw_frame_size = 33282;
         correlation_buffer = new complex_t[raw_frame_size];
     }
 
@@ -42,6 +44,8 @@ namespace dvbs2
         if (nsamples <= 0)
         {
             input_stream->flush();
+            if (vcm)
+                ring_buffer.stopReader();
             return;
         }
 
@@ -52,6 +56,11 @@ namespace dvbs2
 
     void S2PLSyncBlock::work2()
     {
+        if (vcm)
+        {
+            work_vcm();
+            return;
+        }
         /*int got =*/ring_buffer.read(correlation_buffer, raw_frame_size);
 
         // Correlate the PLHeader
@@ -108,6 +117,124 @@ namespace dvbs2
 
         memcpy(output_stream->writeBuf, correlation_buffer, raw_frame_size * sizeof(complex_t));
         output_stream->swap(raw_frame_size);
+    }
+
+    void S2PLSyncBlock::work_vcm()
+    {
+        static thread_local std::vector<complex_t> samples;
+        const int max_frame = 33282;
+        while ((int)samples.size() < max_frame * 2)
+        {
+            int readable = ring_buffer.getReadable();
+            if (readable > 0)
+            {
+                int take = std::min(readable, max_frame * 2 - (int)samples.size());
+                size_t old = samples.size();
+                samples.resize(old + take);
+                if (ring_buffer.read(samples.data() + old, take) < 0)
+                {
+                    samples.resize(old);
+                    input_finished = true;
+                    break;
+                }
+                continue;
+            }
+            if (ring_buffer.getReadStop())
+                input_finished = true;
+            break;
+        }
+        if (samples.size() < 90)
+        {
+            if (input_finished)
+                output_stream->stopWriter();
+            return;
+        }
+
+        // Scan for a differential SOF peak. PLS is decoded coherently after estimating
+        // the common phase from the SOF, so the frame length is known before consuming it.
+        int best_pos = -1;
+        float best_score = 0.0f;
+        complex_t diffs[26];
+        for (size_t pos = 0; pos + 26 <= samples.size(); ++pos)
+        {
+            diffs[0] = complex_t(0, 0);
+            for (int i = 1; i < 26; ++i)
+                diffs[i] = conjprod(samples[pos + i - 1], samples[pos + i]);
+            complex_t sof_score = correlate_sof_diff(diffs);
+            float score = sof_score.norm() / 25.0f;
+            if (score > best_score)
+            {
+                best_score = score;
+                best_pos = (int)pos;
+            }
+            // Take the earliest SOF, refined over a few symbols, not the global max.
+            if (best_score > thresold && (int)pos >= best_pos + 8)
+                break;
+        }
+        if (best_pos < 0 || best_score < thresold)
+        {
+            if (samples.size() > max_frame / 2)
+                samples.erase(samples.begin(), samples.end() - std::min<size_t>(samples.size(), max_frame));
+            if (input_finished)
+                output_stream->stopWriter();
+            return;
+        }
+        if (best_pos > 0)
+            samples.erase(samples.begin(), samples.begin() + best_pos);
+        if (samples.size() < 90)
+        {
+            if (input_finished)
+                output_stream->stopWriter();
+            return;
+        }
+
+        complex_t freq_ref(0, 0);
+        for (int i = 1; i < sof.LENGTH; ++i)
+        {
+            complex_t rx_diff = samples[i] * samples[i - 1].conj();
+            complex_t tx_diff = sof.symbols[i] * sof.symbols[i - 1].conj();
+            freq_ref += rx_diff * tx_diff.conj();
+        }
+        float freq_step = freq_ref.arg();
+        complex_t phase_ref(0, 0);
+        for (int i = 0; i < sof.LENGTH; ++i)
+        {
+            float angle = -freq_step * i;
+            complex_t correction(cosf(angle), sinf(angle));
+            phase_ref += samples[i] * correction * sof.symbols[i].conj();
+        }
+        float norm = phase_ref.norm();
+        if (norm < 1e-6f)
+        {
+            samples.erase(samples.begin());
+            return;
+        }
+        complex_t phase_correction = phase_ref.conj() / norm;
+        complex_t pls_symbols[64];
+        for (int i = 0; i < 64; ++i)
+        {
+            float angle = -freq_step * (26 + i);
+            pls_symbols[i] = samples[26 + i] * phase_correction * complex_t(cosf(angle), sinf(angle));
+        }
+        int pls_code = decode_pls_code(pls_symbols, pls);
+        int frame_symbols = s2_frame_symbols(pls_code);
+        if (frame_symbols == 0)
+        {
+            samples.erase(samples.begin());
+            return;
+        }
+        if ((int)samples.size() < frame_symbols)
+        {
+            if (input_finished)
+                output_stream->stopWriter();
+            return;
+        }
+        // Dummy frames are forwarded too: the PLL drops them, but must see their
+        // length to keep its NCO phase continuous across the gap.
+        pls_codes.push(pls_code);
+        memcpy(output_stream->writeBuf, samples.data(), frame_symbols * sizeof(complex_t));
+        output_stream->swap(frame_symbols);
+        samples.erase(samples.begin(), samples.begin() + frame_symbols);
     }
 
     complex_t S2PLSyncBlock::correlate_sof_diff(complex_t *diffs)

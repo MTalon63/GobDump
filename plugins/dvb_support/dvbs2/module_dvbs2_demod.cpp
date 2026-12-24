@@ -70,10 +70,11 @@ namespace satdump
                 if (parameters.count("clock_omega_relative_limit") > 0)
                     d_clock_omega_relative_limit = parameters["clock_omega_relative_limit"].get<float>();
 
+                d_vcm = parameters.value("vcm", false);
                 if (parameters.count("modcod") > 0)
                     d_modcod = parameters["modcod"].get<int>();
-                else
-                    throw satdump_exception("MODCOD parameter must be present!");
+                else if (!d_vcm)
+                    throw satdump_exception("MODCOD parameter must be present unless VCM mode is enabled!");
 
                 if (parameters.count("shortframes") > 0)
                     d_shortframes = parameters["shortframes"].get<bool>();
@@ -120,8 +121,7 @@ namespace satdump
 
                 float g1 = 0, g2 = 0;
 
-                // Parse modcod number
-                auto cfg = dvbs2::get_dvbs2_cfg(d_modcod, d_shortframes, d_pilots);
+                auto cfg = dvbs2::get_dvbs2_cfg(d_vcm ? 1 : d_modcod, d_vcm ? false : d_shortframes, d_vcm ? false : d_pilots);
 
                 frame_slot_count = cfg.frame_slot_count;
                 s2_constellation = cfg.constellation;
@@ -141,7 +141,7 @@ namespace satdump
                 freq_sh = std::make_shared<dsp::FreqShiftBlock>(rec->output_stream, 1, 0);
 
                 // PL (SOF) Synchronization
-                pl_sync = std::make_shared<dvbs2::S2PLSyncBlock>(freq_sh->output_stream, frame_slot_count, d_pilots);
+                pl_sync = std::make_shared<dvbs2::S2PLSyncBlock>(freq_sh->output_stream, frame_slot_count, d_pilots, d_vcm);
                 pl_sync->thresold = d_sof_thresold;
 
                 // PLL
@@ -151,6 +151,20 @@ namespace satdump
                 s2_pll->constellation->make_lut(256);
                 s2_pll->frame_slot_count = frame_slot_count;
                 s2_pll->pls_code = d_modcod << 2 | d_shortframes << 1 | d_pilots;
+                s2_pll->vcm = d_vcm;
+                s2_pll->frame_codes = &pl_sync->pls_codes;
+                if (d_vcm)
+                {
+                    for (int code = 4; code < 116; ++code)
+                    {
+                        if (dvbs2::s2_frame_slots(code) <= 0 || (code >> 2) == 0)
+                            continue;
+                        auto frame_cfg = dvbs2::get_dvbs2_cfg(code >> 2, (code & 2) != 0, (code & 1) != 0);
+                        auto cons = std::make_shared<dsp::constellation_t>(frame_cfg.constel_obj_type, frame_cfg.g1, frame_cfg.g2);
+                        cons->make_lut(256);
+                        s2_pll->setVcmConfig(code, cons);
+                    }
+                }
                 s2_pll->update();
 
                 // BB to soft syms
@@ -160,6 +174,24 @@ namespace satdump
                 s2_bb_to_soft->constellation->make_lut(256);
                 s2_bb_to_soft->frame_slot_count = frame_slot_count;
                 s2_bb_to_soft->deinterleaver = std::make_shared<dvbs2::S2Deinterleaver>(s2_constellation, s2_framesize, s2_coderate);
+                s2_bb_to_soft->vcm = d_vcm;
+                s2_bb_to_soft->frame_codes = &s2_pll->output_codes;
+                if (d_vcm)
+                {
+                    for (int code = 4; code < 116; ++code)
+                    {
+                        if (dvbs2::s2_frame_slots(code) <= 0 || (code >> 2) == 0)
+                            continue;
+                        auto frame_cfg = dvbs2::get_dvbs2_cfg(code >> 2, (code & 2) != 0, (code & 1) != 0);
+                        auto cons = std::make_shared<dsp::constellation_t>(frame_cfg.constel_obj_type, frame_cfg.g1, frame_cfg.g2);
+                        cons->make_lut(256);
+                        auto deinterleaver = std::make_shared<dvbs2::S2Deinterleaver>(frame_cfg.constellation, frame_cfg.framesize, frame_cfg.coderate);
+                        s2_bb_to_soft->setVcmConfig(code, cons, deinterleaver);
+
+                        // LDPC decoder tables are large; instantiate them only for MODCODs
+                        // actually present in the recording, while retaining per-config caches.
+                    }
+                }
 
                 // Init the rest
                 ldpc_decoder = std::make_unique<dvbs2::BBFrameLDPC>(s2_framesize, s2_coderate);
@@ -195,7 +227,8 @@ namespace satdump
                 time_t lastTime = 0;
 
                 // Stage the frame locally so a blocked ring write does not hold bb_to_soft's buffer.
-                std::vector<int8_t> frame_copy(64800);
+                std::vector<int8_t> frame_copy(64800 * 5);
+                vcm_batch.reserve(64800 * dvbs2::simd_type::SIZE);
 
                 // Start
                 BaseDemodModule::start();
@@ -210,9 +243,12 @@ namespace satdump
                 if (d_multithread_bch)
                     ring_buffer2->init(1000000);
 
-                process_s2_th = std::thread(&DVBS2DemodModule::process_s2, this);
-                if (d_multithread_bch)
-                    process_bch_th = std::thread(&DVBS2DemodModule::process_s2_bch, this);
+                if (!d_vcm)
+                {
+                    process_s2_th = std::thread(&DVBS2DemodModule::process_s2, this);
+                    if (d_multithread_bch)
+                        process_bch_th = std::thread(&DVBS2DemodModule::process_s2_bch, this);
+                }
 
                 // Drain bb_to_soft even after the file ends, or the tail never reaches the FEC.
                 while (demod_should_run() || !s2_bb_to_soft->output_stream->exhausted())
@@ -225,21 +261,43 @@ namespace satdump
                         continue;
                     }
 
-                    constellation_s2.pushComplexPL(&s2_pll->output_stream->readBuf[0], 90);
-                    constellation_s2.pushComplexSlots(&s2_pll->output_stream->readBuf[90], frame_slot_count * 90);
+                    int active_code = d_vcm ? s2_bb_to_soft->output_codes.pop() : (d_modcod << 2 | d_shortframes << 1 | d_pilots);
+                    if (active_code < 0)
+                    {
+                        s2_bb_to_soft->output_stream->flush();
+                        continue;
+                    }
+                    int active_slots = d_vcm ? dvbs2::s2_frame_slots(active_code) : frame_slot_count;
+                    if (d_vcm)
+                        vcm_seen[active_code & 127] = true;
+                    int pl_count = 90;
+                    constellation_s2.pushComplexPL(&s2_pll->output_stream->readBuf[0], pl_count);
+                    constellation_s2.pushComplexSlots(&s2_pll->output_stream->readBuf[pl_count], active_slots * 90);
 
-                    snr_estimator.update(&s2_pll->output_stream->readBuf[90], frame_slot_count * 90);
+                    if (d_vcm)
+                    {
+                        // M2M4 assumes constant modulus, which APSK data is not, so in VCM
+                        // estimate on the PLHEADER and pilots (always pi/2-BPSK/QPSK).
+                        snr_estimator.update(&s2_pll->output_stream->readBuf[0], pl_count);
+                        if (active_code & 1)
+                            for (int p = 1; p * 16 < active_slots; p++)
+                                snr_estimator.update(&s2_pll->output_stream->readBuf[pl_count + p * 1440 + (p - 1) * 36], 36);
+                    }
+                    else
+                        snr_estimator.update(&s2_pll->output_stream->readBuf[pl_count], active_slots * 90);
                     snr = snr_estimator.snr();
                     d_snr_shared.store(snr, std::memory_order_relaxed);
 
                     if (snr > peak_snr)
                         peak_snr = snr;
 
-                    pushSNRAudioFeedback(frame_slot_count * 90, d_symbolrate);
+                    pushSNRAudioFeedback(active_slots * 90, d_symbolrate);
 
                     // Adaptive LLR scaling: update constellation LUTs based on measured SNR
                     frame_counter++;
-                    if (frame_counter >= LLR_UPDATE_INTERVAL)
+                    frames_total++;
+                    // VCM starts with untuned APSK LLRs, so retune quickly until the SNR settles.
+                    if (frame_counter >= ((d_vcm && frames_total < 1000) ? 10 : LLR_UPDATE_INTERVAL))
                     {
                         frame_counter = 0;
                         // npwr = 2 * scale * 10^(-SNR/20), matching demod_soft_calc.
@@ -250,9 +308,23 @@ namespace satdump
                         // Rebuild off-thread; the LUT is published atomically.
                         auto cons_pll = s2_pll->constellation;
                         auto cons_bb = s2_bb_to_soft->constellation;
-                        std::thread([cons_pll, cons_bb, npwr_pll, npwr_bb]() {
+                        std::vector<std::shared_ptr<dsp::constellation_t>> cons_vcm;
+                        if (d_vcm)
+                            for (int code = 0; code < 128; code++)
+                                if (vcm_seen[code])
+                                {
+                                    if (auto c = s2_pll->getVcmConstellation(code))
+                                        cons_vcm.push_back(c);
+                                    if (auto c = s2_bb_to_soft->getVcmConstellation(code))
+                                        cons_vcm.push_back(c);
+                                }
+                        float snr_db = snr;
+                        std::thread([cons_pll, cons_bb, npwr_pll, npwr_bb, cons_vcm, snr_db]() {
                             cons_pll->set_noise_power(npwr_pll);
                             cons_bb->set_noise_power(npwr_bb);
+                            // Each VCM constellation has its own scale, so its own noise power.
+                            for (auto &c : cons_vcm)
+                                c->set_noise_power(2.0f * c->get_scale_factor() * powf(10.0f, -snr_db / 20.0f));
                         }).detach();
                     }
 
@@ -262,13 +334,21 @@ namespace satdump
                     detected_shortframes = s2_bb_to_soft->detect_shortframes;
                     detected_pilots = s2_bb_to_soft->detect_pilots;
 
-                    const int frame_sz = d_shortframes ? 16200 : 64800;
+                    const int frame_sz = d_vcm ? dat_size : (d_shortframes ? 16200 : 64800);
                     memcpy(frame_copy.data(), s2_bb_to_soft->output_stream->readBuf, frame_sz);
                     s2_bb_to_soft->output_stream->flush();
-                    ring_buffer->write(frame_copy.data(), frame_sz);
+                    if (d_vcm)
+                        process_vcm_frame(frame_copy.data(), frame_sz, active_code);
+                    else
+                        ring_buffer->write(frame_copy.data(), frame_sz);
 
                     // Propagate frequency to an earlier rotator, slowly
-                    current_freq -= s2_pll->getFreq() * freq_propagation_factor;
+                    // The factor was tuned per normal frame; VCM frames vary in length (and can be
+                    // 10x shorter), so scale per symbol or the delayed loop overshoots and diverges.
+                    if (d_vcm)
+                        current_freq -= s2_pll->getFreq() * freq_propagation_factor * (dvbs2::s2_frame_symbols(active_code) / 33282.0f);
+                    else
+                        current_freq -= s2_pll->getFreq() * freq_propagation_factor;
                     freq_sh->set_freq_raw(current_freq);
 
                     if (input_data_type == DATA_FILE)
@@ -281,6 +361,8 @@ namespace satdump
                     }
                 }
 
+                if (d_vcm)
+                    flush_vcm_batch();
                 should_stop = true;
 
                 if (input_data_type == DATA_FILE)
@@ -297,6 +379,92 @@ namespace satdump
                 v["ldpc_trials"] = ldpc_trials;
                 v["bch_corrections"] = bch_corrections;
                 return v;
+            }
+
+            void DVBS2DemodModule::flush_vcm_batch()
+            {
+                if (vcm_batch_code < 0 || vcm_batch_count == 0)
+                    return;
+                auto &fec = *vcm_fec[vcm_batch_code];
+                int max_trials = d_max_ldpc_trials;
+                if (d_ldpc_adaptive)
+                {
+                    float signal = d_snr_shared.load(std::memory_order_relaxed);
+                    if (signal > 0.0f)
+                    {
+                        float t = (signal - d_ldpc_snr_bad) / (d_ldpc_snr_good - d_ldpc_snr_bad);
+                        t = std::max(0.0f, std::min(1.0f, t));
+                        max_trials = std::max(d_ldpc_min_iterations, (int)std::lround(d_ldpc_trials_bad + t * (d_ldpc_trials_good - d_ldpc_trials_bad)));
+                    }
+                }
+                int lanes = dvbs2::simd_type::SIZE;
+                int llr_count = fec.llr_bits;
+                int8_t *batch = new int8_t[(size_t)lanes * llr_count]();
+                memcpy(batch, vcm_batch.data(), (size_t)vcm_batch_count * llr_count);
+                ldpc_trials = fec.ldpc->decode(batch, max_trials);
+                for (int lane = 0; lane < vcm_batch_count; ++lane)
+                {
+                    uint8_t frame[8100] = {};
+                    for (int bit = 0; bit < fec.frame_bits; ++bit)
+                        frame[bit / 8] = (uint8_t)((frame[bit / 8] << 1) | (batch[(size_t)lane * llr_count + bit] < 0));
+                    bch_corrections = fec.bch->decode(frame);
+                    fec.descrambler->work(frame);
+                    if (output_data_type == DATA_FILE)
+                    {
+                        if (d_vcm)
+                        {
+                            uint8_t header[4] = {(uint8_t)vcm_batch_code, 0, (uint8_t)(fec.frame_bytes >> 8), (uint8_t)fec.frame_bytes};
+                            data_out.write((char *)header, sizeof(header));
+                        }
+                        data_out.write((char *)frame, fec.frame_bytes);
+                    }
+                    else
+                    {
+                        if (d_vcm)
+                        {
+                            uint8_t header[4] = {(uint8_t)vcm_batch_code, 0, (uint8_t)(fec.frame_bytes >> 8), (uint8_t)fec.frame_bytes};
+                            output_fifo->write(header, sizeof(header));
+                        }
+                        output_fifo->write(frame, fec.frame_bytes);
+                    }
+                }
+                delete[] batch;
+                vcm_batch.clear();
+                vcm_batch_count = 0;
+                vcm_batch_code = -1;
+            }
+
+            void DVBS2DemodModule::process_vcm_frame(const int8_t *llr, int llr_count, int pls_code)
+            {
+                if (pls_code < 0 || pls_code >= (int)vcm_fec.size())
+                    return;
+                int modcod = pls_code >> 2;
+                if (modcod < 1 || dvbs2::s2_frame_slots(pls_code) <= 0)
+                    return;
+                if (!vcm_fec[pls_code])
+                {
+                    auto config = dvbs2::get_dvbs2_cfg(modcod, (pls_code & 2) != 0, (pls_code & 1) != 0);
+                    auto fec = std::make_unique<VcmFecConfig>();
+                    fec->code = pls_code;
+                    fec->llr_bits = (config.framesize == dvbs2::FECFRAME_SHORT ? 16200 : 64800);
+                    fec->frame_bits = dvbs2::BBFrameBCH::dataSizeFor(config.framesize, config.coderate);
+                    fec->frame_bytes = fec->frame_bits / 8;
+                    fec->ldpc = std::make_unique<dvbs2::BBFrameLDPC>(config.framesize, config.coderate);
+                    fec->ldpc->setEarlyTermination(d_ldpc_early_term);
+                    fec->ldpc->setMinIterations(d_ldpc_min_iterations);
+                    fec->bch = std::make_unique<dvbs2::BBFrameBCH>(config.framesize, config.coderate);
+                    fec->descrambler = std::make_unique<dvbs2::BBFrameDescrambler>(config.framesize, config.coderate);
+                    vcm_fec[pls_code] = std::move(fec);
+                }
+                auto &fec = *vcm_fec[pls_code];
+                if (llr_count != fec.llr_bits)
+                    return;
+                if (vcm_batch_code != pls_code || vcm_batch_count == dvbs2::simd_type::SIZE)
+                    flush_vcm_batch();
+                vcm_batch_code = pls_code;
+                vcm_batch.insert(vcm_batch.end(), llr, llr + llr_count);
+                if (++vcm_batch_count == dvbs2::simd_type::SIZE)
+                    flush_vcm_batch();
             }
 
             void DVBS2DemodModule::process_s2()
@@ -434,6 +602,12 @@ namespace satdump
                 rrc->stop();
                 rec->stop();
                 freq_sh->stop();
+                if (d_vcm)
+                {
+                    pl_sync->output_stream->stopWriter();
+                    s2_pll->output_stream->stopWriter();
+                    s2_bb_to_soft->output_stream->stopWriter();
+                }
                 pl_sync->stop();
                 s2_pll->stop();
                 s2_bb_to_soft->stop();

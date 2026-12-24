@@ -19,6 +19,8 @@
 #include "common/widgets/constellation_s2.h"
 #include "common/widgets/value_plot.h"
 #include <atomic>
+#include <array>
+#include <vector>
 
 namespace satdump
 {
@@ -53,7 +55,8 @@ namespace satdump
                 float d_clock_gain_mu = REC_ALPHA;
                 float d_clock_omega_relative_limit = 0.005f;
 
-                int d_modcod;
+                int d_modcod = 0;
+                bool d_vcm = false;
                 bool d_shortframes = false;
                 bool d_pilots = false;
                 float d_sof_thresold = 0.6;
@@ -100,6 +103,25 @@ namespace satdump
                 std::unique_ptr<dvbs2::BBFrameBCH> bch_decoder;
                 std::unique_ptr<dvbs2::BBFrameDescrambler> descramber;
 
+                struct VcmFecConfig
+                {
+                    int code = -1;
+                    int frame_bits = 0;
+                    int frame_bytes = 0;
+                    int llr_bits = 0;
+                    std::unique_ptr<dvbs2::BBFrameLDPC> ldpc;
+                    std::unique_ptr<dvbs2::BBFrameBCH> bch;
+                    std::unique_ptr<dvbs2::BBFrameDescrambler> descrambler;
+                };
+                std::array<std::unique_ptr<VcmFecConfig>, 128> vcm_fec;
+                std::array<bool, 128> vcm_seen = {};
+                uint64_t frames_total = 0;
+                int vcm_batch_code = -1;
+                int vcm_batch_count = 0;
+                std::vector<int8_t> vcm_batch;
+                void process_vcm_frame(const int8_t *llr, int llr_count, int pls_code);
+                void flush_vcm_batch();
+
                 // Adaptive LLR scaling
                 int frame_counter = 0;
                 static constexpr int LLR_UPDATE_INTERVAL = 100; // Update LUT every N frames
@@ -119,7 +141,19 @@ namespace satdump
             public:
                 static std::string getID();
                 virtual std::string getIDM() { return getID(); };
-                static nlohmann::json getParams() { return BaseDemodModule::getParams(); }
+                static nlohmann::json getParams()
+                {
+                    nlohmann::json params = BaseDemodModule::getParams();
+                    params["rrc_alpha"] = 0.25;
+                    params["pll_bw"] = 0.005;
+                    params["modcod"] = 1;
+                    params["shortframes"] = false;
+                    params["pilots"] = false;
+                    params["vcm"] = false;
+                    params["freq_prop_factor"] = 0.01;
+                    params["clock_alpha"] = REC_ALPHA;
+                    return params;
+                }
                 static std::shared_ptr<ProcessingModule> getInstance(std::string input_file, std::string output_file_hint, nlohmann::json parameters);
             };
         } // namespace dvb

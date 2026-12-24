@@ -23,7 +23,10 @@ namespace dvbs2
 {
     S2TStoTCPModule::S2TStoTCPModule(std::string input_file, std::string output_file_hint, nlohmann::json parameters) : ProcessingModule(input_file, output_file_hint, parameters)
     {
-        if (d_parameters.contains("bb_size"))
+        vcm = parameters.value("vcm", false);
+        if (vcm)
+            bbframe_size = 64800;
+        else if (d_parameters.contains("bb_size"))
         {
             bbframe_size = d_parameters["bb_size"].get<int>();
         }
@@ -66,22 +69,63 @@ namespace dvbs2
         if (input_data_type == satdump::pipeline::DATA_FILE)
             data_in = std::ifstream(d_input_file, std::ios::binary);
 
+        if (output_data_type == satdump::pipeline::DATA_FILE)
+        {
+            d_output_file = d_output_file_hint + ".ts";
+            data_out = std::ofstream(d_output_file, std::ios::binary);
+            logger->info("Writing TS to " + d_output_file);
+        }
+
         logger->info("Using input bbframes " + d_input_file);
 
         time_t lastTime = 0;
 
-        uint8_t *bb_buffer = new uint8_t[bbframe_size];
+        uint8_t *bb_buffer = new uint8_t[bbframe_size / 8];
         uint8_t ts_frames[188 * 1000];
 
         dvbs2::BBFrameTSParser ts_extractor(bbframe_size);
 
         while (input_data_type == satdump::pipeline::DATA_FILE ? !data_in.eof() : input_active.load())
         {
-            // Read buffer
-            if (input_data_type == satdump::pipeline::DATA_FILE)
-                data_in.read((char *)bb_buffer, bbframe_size / 8);
+            int frame_bytes = bbframe_size / 8;
+            if (vcm)
+            {
+                uint8_t header[4];
+                if (input_data_type == satdump::pipeline::DATA_FILE)
+                {
+                    data_in.read((char *)header, sizeof(header));
+                    if (data_in.gcount() != (std::streamsize)sizeof(header))
+                        break;
+                }
+                else
+                {
+                    input_fifo->read(header, sizeof(header));
+                }
+                frame_bytes = (header[2] << 8) | header[3];
+                if (frame_bytes < 10 || frame_bytes > 8100)
+                    break;
+                if (input_data_type == satdump::pipeline::DATA_FILE)
+                {
+                    data_in.read((char *)bb_buffer, frame_bytes);
+                    if (data_in.gcount() != frame_bytes)
+                        break;
+                }
+                else
+                {
+                    input_fifo->read(bb_buffer, frame_bytes);
+                }
+                ts_extractor.setFrameSize(frame_bytes * 8);
+            }
+            else if (input_data_type == satdump::pipeline::DATA_FILE)
+            {
+                data_in.read((char *)bb_buffer, frame_bytes);
+                if (data_in.gcount() != frame_bytes)
+                    break;
+            }
             else
-                input_fifo->read((uint8_t *)bb_buffer, bbframe_size / 8);
+            {
+                input_fifo->read((uint8_t *)bb_buffer, frame_bytes);
+            }
 
             int ts_cnt = ts_extractor.work(bb_buffer, 1, ts_frames, 188 * 1000);
 
