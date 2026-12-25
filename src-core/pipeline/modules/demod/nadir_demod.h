@@ -1283,10 +1283,6 @@ inline DPSKResult PskDemod::processFastBpskFilterFirst(const std::vector<std::co
                 }
                 sV = {re, im};
             }
-            if (midNext)
-            {
-                mid = sV; midNext = false; next += 0.5 * period; continue;
-            }
             const double ncoPhase = phase - freq * (bufEnd - next);
             const double ncoAngle = ncoPhase < 0.0 ? ncoPhase + 2.0 * kPi : ncoPhase;
             const double ncoIndex = ncoAngle * (kNcoFastSize / (2.0 * kPi));
@@ -1297,6 +1293,10 @@ inline DPSKResult PskDemod::processFastBpskFilterFirst(const std::vector<std::co
             const float ncoC = ncoTab[ncoI] + ncoF * (ncoTab[ncoI + 1] - ncoTab[ncoI]);
             const float ncoS = ncoTab[ncoJ] + ncoF * (ncoTab[ncoJ + 1] - ncoTab[ncoJ]);
             const std::complex<float> s(sV.real() * ncoC + sV.imag() * ncoS, sV.imag() * ncoC - sV.real() * ncoS);
+            if (midNext)
+            {
+                mid = s; midNext = false; next += 0.5 * period; continue;
+            }
             const double amp = std::fabs(s.real());
             ampAvg = std::max(ampAvg <= 0.0 ? amp : ampAvg + 0.002 * (amp - ampAvg), 1e-9);
             const double a2 = std::max(ampAvg * ampAvg, 1e-12);
