@@ -306,6 +306,7 @@ private:
     std::vector<float> bufRe_, bufIm_;      // NCO-corrected samples, real and imag; index 0 is sample base_
     std::vector<std::complex<float>> fastOut_;
     std::size_t bufLen_ = 0;                // live entries in bufRe_/bufIm_ (capacity is fixed at configure)
+    std::size_t pruneCount_ = 0;            // samples since the last pruneBuf(), carried across process() calls
     static constexpr std::size_t kBufCap = 262144;
     double base_ = 0.0;
     double bufEnd_ = 0.0;               // base_ + buf_.size(), kept in step to avoid per-sample conversion
@@ -2021,6 +2022,7 @@ inline void QpskDemod::reset() {
     bufRe_.assign(kBufCap, 0.0f);
     bufIm_.assign(kBufCap, 0.0f);
     bufLen_ = 0;
+    pruneCount_ = 0;
     base_ = 0.0;
     bufEnd_ = 0.0;
     next_ = std::max(static_cast<double>(half_ + 2) + timingOffset_,
@@ -2432,7 +2434,6 @@ inline DPSKResult QpskDemod::process(const std::vector<std::complex<float>>& iq)
     if (iq.empty()) return out;
     if (!configured_) configure(inRate_, symbolRate_, alpha_, cBw_, tBw_);
     out.symbols.reserve(static_cast<std::size_t>(static_cast<double>(iq.size()) / (decim_ * sps_)) + 8);
-    int pruneCounter = 0;
     if (decim_ == 1) {
         for (const auto& x : iq) {
             float zr = x.real(), zi = x.imag();
@@ -2460,7 +2461,7 @@ inline DPSKResult QpskDemod::process(const std::vector<std::complex<float>>& iq)
             }
             if (oqpsk_ && !lowRate_) trackOqpsk(zr, zi, out);
             else track(zr, zi, out);
-            if ((++pruneCounter & 4095) == 0) pruneBuf();
+            if (++pruneCount_ >= 4096) { pruneCount_ = 0; pruneBuf(); }
         }
         if (cErrN_ > 0) { cErrRms_ = std::sqrt(cErrAcc_ / static_cast<float>(cErrN_)); cErrAcc_ = 0; cErrN_ = 0; }
         if (tErrN_ > 0) { tErrRms_ = std::sqrt(tErrAcc_ / static_cast<float>(tErrN_)); tErrAcc_ = 0; tErrN_ = 0; }
@@ -2520,7 +2521,7 @@ inline DPSKResult QpskDemod::process(const std::vector<std::complex<float>>& iq)
             continue;
         }
         track(zr, zi, out);
-        if ((++pruneCounter & 4095) == 0) pruneBuf();
+        if (++pruneCount_ >= 4096) { pruneCount_ = 0; pruneBuf(); }
     }
     if (cErrN_ > 0) { cErrRms_ = std::sqrt(cErrAcc_ / static_cast<float>(cErrN_)); cErrAcc_ = 0; cErrN_ = 0; }
     if (tErrN_ > 0) { tErrRms_ = std::sqrt(tErrAcc_ / static_cast<float>(tErrN_)); tErrAcc_ = 0; tErrN_ = 0; }
@@ -2563,6 +2564,7 @@ NADIR_FORCEINLINE void QpskDemod::track(float zr, float zi, DPSKResult& out) {
         rot_ = {rr * sr - ri * si, rr * si + ri * sr};
     }
     phase_ += freq_;
+    if (NADIR_UNLIKELY(bufLen_ >= kBufCap)) { acquiring_ = true; acqBuf_.clear(); return; }
     bufRe_[bufLen_] = zr;
     bufIm_[bufLen_] = zi;
     ++bufLen_;
@@ -2657,6 +2659,7 @@ NADIR_FORCEINLINE void QpskDemod::trackOqpsk(float zr, float zi, DPSKResult& out
         rot_ = {rr * sr - ri * si, rr * si + ri * sr};
     }
     phase_ += freq_;
+    if (NADIR_UNLIKELY(bufLen_ >= kBufCap)) { acquiring_ = true; acqBuf_.clear(); return; }
     bufRe_[bufLen_] = zr;
     bufIm_[bufLen_] = zi;
     ++bufLen_;
@@ -2827,7 +2830,6 @@ NADIR_AVX2_TARGET inline DPSKResult QpskDemod::processFastOqpskAvx2T(const std::
     if (fastOut_.size() < maxSyms) fastOut_.resize(maxSyms);
     std::complex<float>* rawDst = fastOut_.data();
     std::size_t rawN = 0;
-    int pruneCounter = 0;
     size_t idx = 0;
     const float* __restrict__ polyData = poly_.data();
     float* __restrict__ reData = bufRe_.data();
@@ -2850,7 +2852,7 @@ NADIR_AVX2_TARGET inline DPSKResult QpskDemod::processFastOqpskAvx2T(const std::
     bool reacquire = false;
 
     while (idx < count) {
-        const size_t chunk = std::min<size_t>(count - idx, static_cast<size_t>(4096 - (pruneCounter & 4095)));
+        const size_t chunk = std::min<size_t>(count - idx, static_cast<size_t>(4096 - (pruneCount_ & 4095)));
         const size_t chunkEnd = idx + chunk;
         if (acquiring_) {
             steadyInit = false;
@@ -3049,8 +3051,8 @@ NADIR_AVX2_TARGET inline DPSKResult QpskDemod::processFastOqpskAvx2T(const std::
             unlockedSymbols_ = lunlocked; power_ = lpower; agcScale_ = lagcScale; agcCount_ = lagcCount;
             ncoCount_ = lnco;
         }
-        pruneCounter += static_cast<int>(chunk);
-        if ((pruneCounter & 4095) == 0) pruneBuf();
+        pruneCount_ += chunk;
+        if ((pruneCount_ & 4095) == 0) { pruneCount_ = 0; pruneBuf(); }
         if (steadyInit && !reacquire) {
             lbufLen = bufLen_;
             lbufEnd = bufEnd_;
