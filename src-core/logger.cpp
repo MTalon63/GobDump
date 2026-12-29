@@ -226,8 +226,11 @@ namespace slog
     }
 
 #ifdef __ANDROID__
+    // One entry per LogLevel: the previous six-entry table shifted WARN..CRIT up a priority
+    // (ERROR became FATAL in tombstones) and read past the end for LOG_CRIT/LOG_OFF.
     const android_LogPriority log_lvls_a[] = {
-        ANDROID_LOG_VERBOSE, ANDROID_LOG_DEBUG, ANDROID_LOG_INFO, ANDROID_LOG_WARN, ANDROID_LOG_ERROR, ANDROID_LOG_FATAL,
+        ANDROID_LOG_VERBOSE, ANDROID_LOG_DEBUG, ANDROID_LOG_INFO, ANDROID_LOG_INFO,
+        ANDROID_LOG_WARN, ANDROID_LOG_ERROR, ANDROID_LOG_FATAL, ANDROID_LOG_SILENT,
     };
 
     void AndroidSink::receive(LogMsg log)
