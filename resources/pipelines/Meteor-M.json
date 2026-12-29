@@ -107,9 +107,17 @@
                 }
             },
             "cadu": {
-                "module": "meteor_lrpt_decoder",
+                "module": "ccsds_conv_concat_decoder",
                 "parameters": {
-                    "diff_decode": false
+                    "constellation": "qpsk",
+                    "cadu_size": 8192,
+                    "viterbi_ber_thresold": 0.3,
+                    "viterbi_outsync_after": 20,
+                    "derandomize": true,
+                    "rs_i": 4,
+                    "rs_dualbasis": false,
+                    "rs_type": "rs223",
+                    "rs_usecheck": true
                 }
             },
             "products": {
@@ -524,9 +532,19 @@
                 }
             },
             "cadu": {
-                "module": "meteor_lrpt_decoder",
+                "module": "ccsds_conv_concat_decoder",
                 "parameters": {
-                    "diff_decode": false
+                    "constellation": "qpsk",
+                    "cadu_size": 8192,
+                    "viterbi_ber_thresold": 0.3,
+                    "viterbi_outsync_after": 20,
+                    "derandomize": true,
+                    "rs_i": 4,
+                    "rs_dualbasis": false,
+                    "rs_type": "rs223",
+                    "rs_usecheck": true,
+                    "decoder_engine": "nadir",
+                    "rescue_enabled": false
                 }
             },
             "products": {
@@ -591,9 +609,11 @@
                 "parameters": {
                     "constellation": "oqpsk",
                     "symbolrate": 72000.0,
-                    "rrc_alpha": 0.5,
+                    "rrc_alpha": 0.4,
                     "pll_bw": 0.002,
-                    "demod_engine": "nadir"
+                    "timing_bw": 0.0015,
+                    "demod_engine": "nadir",
+                    "acq_max_hz": 12000.0
                 }
             },
             "cadu": {
@@ -609,7 +629,8 @@
                     "rs_dualbasis": false,
                     "rs_type": "rs223",
                     "rs_usecheck": true,
-                    "decoder_engine": "nadir"
+                    "decoder_engine": "nadir",
+                    "rescue_enabled": false
                 }
             },
             "products": {

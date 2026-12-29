@@ -31,6 +31,7 @@ namespace satdump
                 std::size_t samplesPerCadu_ = 0;
                 std::size_t probeBytes_ = 0;
                 bool probeDone_ = true;
+                bool rsDualBasis_ = true, diffDecode_ = false;
                 std::unique_ptr<nadirstation::ccsds::BpskLinkDecoder> bpskLink;
                 std::unique_ptr<nadirstation::ccsds::QpskLinkDecoder> qlink;
 
@@ -45,7 +46,8 @@ namespace satdump
                 nadirstation::ccsds::PunctureExpander bpskExpander_;
 
                 int init(const std::string &constellation, const std::string &conv_rate, bool oqpsk_shift, bool rescue,
-                         double rescue_budget, int rescue_threads, int miss_limit, float ber_threshold, int outsync_after)
+                         double rescue_budget, int rescue_threads, int miss_limit, float ber_threshold, int outsync_after,
+                         bool dual_basis, bool diff_decode)
                 {
                     int period = 0;
                     if (conv_rate == "2/3")
@@ -67,11 +69,15 @@ namespace satdump
                         probeDone_ = false;
                     }
                     offsetPairing_ = (constellation == "oqpsk" || oqpsk_shift);
+                    rsDualBasis_ = dual_basis;
+                    diffDecode_ = diff_decode;
 
                     if (constellation == "bpsk")
                     {
                         is_bpsk = true;
                         bpskLink = std::make_unique<nadirstation::ccsds::BpskLinkDecoder>();
+                        bpskLink->setRsDualBasis(dual_basis);
+                        bpskLink->setDiffDecode(diff_decode);
                         bpskLink->setRescueEnabled(rescue);
                         bpskLink->setRescueBudget(rescue_budget);
                         if (rescue_threads > 0)
@@ -92,6 +98,8 @@ namespace satdump
                         is_qpsk = true;
                         qlink = std::make_unique<nadirstation::ccsds::QpskLinkDecoder>();
                         qlink->setOffsetPairing(offsetPairing_);
+                        qlink->setRsDualBasis(dual_basis);
+                        qlink->setDiffDecode(diff_decode);
                         qlink->setRescueEnabled(rescue);
                         qlink->setRescueBudget(rescue_budget);
                         if (rescue_threads > 0)
@@ -120,6 +128,8 @@ namespace satdump
                 {
                     nadirstation::ccsds::BpskLinkDecoder t;
                     t.setPairSlipEnabled(false);
+                    t.setRsDualBasis(rsDualBasis_);
+                    t.setDiffDecode(diffDecode_);
                     t.setRescueEnabled(false);
                     std::vector<float> pairs;
                     bpskExpander_.expand(h % bpskPunctPeriod_, in.data(), use, pairs);
@@ -146,6 +156,8 @@ namespace satdump
                 {
                     nadirstation::ccsds::QpskLinkDecoder t;
                     t.setOffsetPairing(offsetPairing_);
+                    t.setRsDualBasis(rsDualBasis_);
+                    t.setDiffDecode(diffDecode_);
                     t.setRescueEnabled(false);
                     t.setSoftScale(1.12f);
                     if (legacy)
@@ -420,9 +432,9 @@ namespace satdump
                     const bool supported = is_ccsds &&
                                            (cs == "bpsk" || cs == "qpsk" || cs == "oqpsk") &&
                                            d_cadu_size == 8192 && d_rs_interleaving_depth == 4 && rtype == "rs223" &&
-                                           d_rs_dualbasis && d_rs_fill_bytes == -1 &&
+                                           d_rs_fill_bytes == -1 &&
                                            d_derand && !d_derand_long_poly && !d_derand_after_rs && d_derand_from == 4 &&
-                                           !d_diff_decode && !d_iq_invert &&
+                                           !d_iq_invert &&
                                            (conv == "1/2" || conv == "2/3" || conv == "3/4" || conv == "5/6" || conv == "7/8") &&
                                            parameters.count("asm") == 0;
                     if (supported)
@@ -438,7 +450,8 @@ namespace satdump
                         nadir_engine = std::make_unique<NadirCcsdsEngine>();
                         if (nadir_engine->init(cs, conv, d_oqpsk_shift, d_nadir_rescue, d_nadir_rescue_budget,
                                                d_nadir_rescue_threads, d_nadir_miss_limit,
-                                               d_viterbi_ber_threasold, d_viterbi_outsync_after))
+                                               d_viterbi_ber_threasold, d_viterbi_outsync_after,
+                                               d_rs_dualbasis, d_diff_decode))
                         {
                             d_nadir_decoder = true;
                             logger->info("CCSDS Concatenated Decoder : using NadirStation decoder engine (%s r=%s, rescue %s)",

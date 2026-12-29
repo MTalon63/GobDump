@@ -289,7 +289,11 @@ public:
     float viterbiBer() const { return viterbi_.ber(); }
     bool viterbiLocked() const { return viterbi_.locked(); }
     void setViterbiBerParams(float threshold, int outsyncAfter) { viterbi_.setBerParams(threshold, outsyncAfter); }
-    void setRescueEnabled(bool on) { rescueEnabled_ = on; }
+    void setRescueEnabled(bool on) { rescueEnabled_ = on && rsDualBasis_; }
+    // Standard-basis Reed-Solomon (LRPT); the soft-decision rescue only exists for dual basis.
+    void setRsDualBasis(bool on) { rsDualBasis_ = on; if (!on) rescueEnabled_ = false; }
+    // NRZ-M differential decoding of the Viterbi output bits (LRPT M2-X).
+    void setDiffDecode(bool on) { diffDecode_ = on; }
     // Share of wall-clock time the soft-decision rescue may use (default 0.5, so a live receiver on
     // its own thread keeps up with the stream); 0 or less removes the limit, for offline decoding.
     void setRescueBudget(double ratio) { rescueRatio_ = ratio; }
@@ -381,6 +385,9 @@ private:
     std::vector<uint8_t> bitBuffer_;
     std::vector<std::int8_t> softBuf_;   // two quantised soft symbols per pair, pair k aligned with bitBuffer_[k] (may run ahead by the Viterbi delay)
     bool rescueEnabled_ = true;
+    bool rsDualBasis_ = true;       // CCSDS dual-basis symbols (MetOp); LRPT uses the standard basis
+    bool diffDecode_ = false;       // NRZ-M differential decode of the Viterbi output (LRPT M2-X)
+    std::uint8_t diffLastBit_ = 0;
     double rescueRatio_ = 0.5;
     int randomTrials_ = 0;
     int rescueFailStreak_ = 0, rescueBackoff_ = 0, rescueSkip_ = 0;
@@ -468,6 +475,8 @@ public:
     // (same tuning as the BPSK path).
     void setSoftScale(float s) { scale_ = s; }
     void setRescueEnabled(bool on) { dec_.setRescueEnabled(on); }
+    void setRsDualBasis(bool on) { dec_.setRsDualBasis(on); }
+    void setDiffDecode(bool on) { dec_.setDiffDecode(on); }
     void setRescueBudget(double ratio) { dec_.setRescueBudget(ratio); }
     void setRandomTrials(int n) { dec_.setRandomTrials(n); }
     void setRescueThreads(int n) { dec_.setRescueThreads(n); }
@@ -540,7 +549,7 @@ void derandomise(std::vector<uint8_t>& frame);
 // It answers "is this CADU intact", which is what decides whether a frame can be trusted. Frames
 // are passed through rsCorrect first; a frame the code cannot correct is left as
 // it arrived and fails this check, so it is still reported rather than silently repaired.
-bool rsSyndromesZero(const std::vector<uint8_t>& cadu, int interleaveDepth);
+bool rsSyndromesZero(const std::vector<uint8_t>& cadu, int interleaveDepth, bool dualBasis = true);
 
 // Reed-Solomon correction for the same code. Corrects each of the interleaved codewords (up to 16
 // byte errors each) and returns the number of bytes changed, 0 for an intact CADU, or -1 when any
@@ -1183,7 +1192,7 @@ static const std::array<std::array<std::uint8_t,256>,32>& rsRootProducts() {
     return table;
 }
 
-bool rsSyndromesZero(const std::vector<uint8_t>& cadu, int interleaveDepth) {
+bool rsSyndromesZero(const std::vector<uint8_t>& cadu, int interleaveDepth, bool dualBasis) {
     if (cadu.size() < 4) return false;
     const std::size_t bodyBytes = cadu.size() - 4;      // everything after the sync marker
     if (interleaveDepth <= 0) interleaveDepth = 1;
@@ -1217,7 +1226,7 @@ bool rsSyndromesZero(const std::vector<uint8_t>& cadu, int interleaveDepth) {
             // CCSDS represents GF(256) elements in the dual basis. A syndrome computed on the
             // standard-basis representation is the syndrome of some other codeword, so the
             // mapping is not optional.
-            code.push_back(kFromDualBasis[cadu[4 + idx]]);
+            code.push_back(dualBasis ? kFromDualBasis[cadu[4 + idx]] : cadu[4 + idx]);
         }
         const std::size_t n = code.size();
         for (int k = 0; k < kRoots; ++k) {
@@ -1598,6 +1607,7 @@ void BpskLinkDecoder::reset() {
     dropNext_ = false;
     locked_ = false;
     lockInverted_ = false;
+    diffLastBit_ = 0;
     misses_ = 0;
     lastGoodEnd_ = 0;
     stats_.vcidHistogram.assign(64, 0);
@@ -1658,7 +1668,15 @@ void BpskLinkDecoder::feedSoftBits(const std::vector<float>& soft, bool final) {
     }
     std::vector<std::int8_t> quantised(symbols.size());
     softToSignedBlock(symbols.data(), quantised.data(), symbols.size());
-    const std::vector<uint8_t> bits = viterbi_.decodeQuantized(quantised.data(), quantised.size(), final);
+    std::vector<uint8_t> bits = viterbi_.decodeQuantized(quantised.data(), quantised.size(), final);
+    if (diffDecode_) {
+        // NRZ-M differential decoding, continuous across feeds (SatDump's NRZMDiff::decode_bits).
+        for (auto &b : bits) {
+            const std::uint8_t cur = b;
+            b = static_cast<std::uint8_t>(cur ^ diffLastBit_);
+            diffLastBit_ = cur;
+        }
+    }
     stats_.softBitsUsed += symbols.size();
     if (final) { pendingSoft_ = 0.0f; hasPending_ = false; }   // a new transmission starts its own pairing
     if (final) viterbi_.resetStream();
@@ -1869,7 +1887,7 @@ BpskLinkDecoder::FrameBody BpskLinkDecoder::hardDecode(std::size_t bitOffset, bo
     // Reed-Solomon correction before anything is read out of the frame, so the header fields come
     // from the corrected bytes. rsCorrect leaves a frame it cannot correct untouched, and that frame
     // then fails the check in assembleAt exactly as before.
-    f.rsFixed = rsCorrect(plain, kRsInterleaveDepth, true, f.rsWords.data());
+    f.rsFixed = rsCorrect(plain, kRsInterleaveDepth, rsDualBasis_, f.rsWords.data());
     return f;
 }
 
@@ -2023,7 +2041,7 @@ void BpskLinkDecoder::assembleAt(std::size_t bitOffset, bool inverted, int asmEr
     // The check is defined on the plaintext, and the caller -- and the packet layer above it --
     // receives the plaintext, so the derandomised bytes are what this CADU is from here on.
     cadu.bytes = std::move(plain);
-    cadu.rsOk = rsSyndromesZero(cadu.bytes, kRsInterleaveDepth);
+    cadu.rsOk = rsSyndromesZero(cadu.bytes, kRsInterleaveDepth, rsDualBasis_);
     // Polarity arbitration. The complement of a CCSDS Reed-Solomon codeword is also a codeword,
     // so a frame read with the wrong polarity passes the check above as the bitwise complement of
     // the transmitted frame. The VCDU version field settles it: it is binary 01 (AOS), and the
@@ -2305,7 +2323,7 @@ bool BpskLinkDecoder::rescueFrame(std::size_t bitOffset, bool inverted, int asmE
         for (int ii = 0; ii < kRsN; ++ii)
             out[4 + static_cast<std::size_t>(ii) * kRsInterleaveDepth + static_cast<std::size_t>(pos)] =
                 kToDualBasis[solved[static_cast<std::size_t>(pos)][static_cast<std::size_t>(ii)]];
-    if (!rsSyndromesZero(out, kRsInterleaveDepth)) return false;
+    if (!rsSyndromesZero(out, kRsInterleaveDepth, rsDualBasis_)) return false;
     plain = std::move(out);
     return true;
 }

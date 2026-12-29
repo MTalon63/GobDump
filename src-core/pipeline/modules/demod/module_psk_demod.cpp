@@ -198,7 +198,7 @@ namespace satdump
                     // BaseDemodModule (module_demod_base.cpp + getParams())
                     "samplerate", "buffer_size", "symbolrate", "agc_rate", "dc_block", "freq_shift", "iq_swap",
                     "enable_doppler", "doppler_alpha", "dump_intermediate", "baseband_format", "custom_samplerate",
-                    "satellite_frequency", "satellite_norad", "qth_lon", "qth_lat", "qth_alt", "start_timestamp",
+                    "acq_max_hz", "satellite_frequency", "satellite_norad", "qth_lon", "qth_lat", "qth_alt", "start_timestamp",
                     "min_sps", "max_sps", "snr_audio_feedback",
                     // PSKDemodModule
                     "constellation", "rrc_alpha", "rrc_taps", "pll_bw", "costas_bw", "post_costas_dc", "has_carrier",
@@ -244,8 +244,11 @@ namespace satdump
                         nadir_qpsk = std::make_unique<nadirstation::dsp::QpskDemod>();
                         nadir_qpsk->setOffsetQ(is_oqpsk);
                         // ELEKTRO-L HRIT acquisition in NadirStation: average 8 fourth-power spectra and only search +-80 kHz around the tuned frequency (needed at low SNR).
+                        float nadirAcqMaxHz = 80000.0f;
+                        if (d_parameters.count("acq_max_hz") > 0)
+                            nadirAcqMaxHz = d_parameters["acq_max_hz"].get<float>();
                         if (is_oqpsk)
-                            nadir_qpsk->setAcquisition(8, 80000.0f);
+                            nadir_qpsk->setAcquisition(8, nadirAcqMaxHz);
                         if (is_oqpsk)
                             nadir_qpsk->setMatchedFilterSymbols(4.0f);
                         const float tbw = d_nadir_timing_bw > 0.0f ? d_nadir_timing_bw : d_loop_bw;

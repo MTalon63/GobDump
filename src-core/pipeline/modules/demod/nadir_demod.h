@@ -2716,7 +2716,7 @@ NADIR_FORCEINLINE void QpskDemod::trackOqpsk(float zr, float zi, DPSKResult& out
             lock_ += (1.0 / 4000.0) * (double(-(d * d - x2 * x2) / (e2 * e2)) - lock_);
         }
         unlockedSymbols_ = lock_ < 0.03 ? unlockedSymbols_ + 1 : 0;
-        if (unlockedSymbols_ > 3000000) {
+        if (unlockedSymbols_ > std::max<long long>(static_cast<long long>(symbolRate_ * 2.0f), 20000)) {
             acquiring_ = true;
             acqBuf_.clear();
             unlockedSymbols_ = 0;
@@ -2817,11 +2817,11 @@ NADIR_AVX2_INLINE void QpskDemod::trackOqpskAvx2T(float zr, float zi, DPSKResult
             const float aa = sfR * sfR, bb = sfI * sfI, e2 = aa + bb;
             if (e2 > 0.0f) {
                 const float d = aa - bb, x2 = 2.0f * sfR * sfI;
-                lock_ += (1.0f / 4000.0f) * (-(d * d - x2 * x2) / (e2 * e2) - lock_);
+                lock_ += (4.0f / 4000.0f) * (-(d * d - x2 * x2) / (e2 * e2) - lock_);
             }
         }
         unlockedSymbols_ = lock_ < 0.03f ? unlockedSymbols_ + 1 : 0;
-        if (unlockedSymbols_ > 3000000) {
+        if (unlockedSymbols_ > std::max<long long>(static_cast<long long>(symbolRate_ * 2.0f), 20000)) {
             acquiring_ = true;
             acqBuf_.clear();
             unlockedSymbols_ = 0;
@@ -3040,10 +3040,10 @@ NADIR_AVX2_TARGET inline DPSKResult QpskDemod::processFastOqpskAvx2T(const std::
                         const float aa = sfR * sfR, bb = sfI * sfI, e2 = aa + bb;
                         if (e2 > 0.0f) {
                             const float d = aa - bb, x2 = 2.0f * sfR * sfI;
-                            llock += (1.0f / 4000.0f) * (-(d * d - x2 * x2) / (e2 * e2) - llock);
+                            llock += (64.0f / 4000.0f) * (-(d * d - x2 * x2) / (e2 * e2) - llock);
                         }
                         lunlocked = llock < 0.03f ? lunlocked + 64 : 0;
-                        if (lunlocked > 3000000) {
+                        if (lunlocked > std::max<long long>(static_cast<long long>(symbolRate_ * 2.0f), 20000)) {
                             acquiring_ = true;
                             acqBuf_.clear();
                             lunlocked = 0;
