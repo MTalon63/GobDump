@@ -124,7 +124,9 @@ build_zstd() {
     cd zstd
     mkdir build2
     cd build2
-    cmake $(get_cmake_command $1) -DZSTD_BUILD_PROGRAMS=OFF -DCMAKE_INSTALL_PREFIX=$OUTPUT_DIR/$1 ../build/cmake -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_SHARED=OFF
+    # zstd defaults multithreading OFF on Android, which silently makes ZSTD_c_nbWorkers a
+    # no-op; live ZIQ recordings need its worker pool.
+    cmake $(get_cmake_command $1) -DZSTD_BUILD_PROGRAMS=OFF -DCMAKE_INSTALL_PREFIX=$OUTPUT_DIR/$1 ../build/cmake -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_SHARED=OFF -DZSTD_MULTITHREAD_SUPPORT=ON
     make -j$(nproc) install
     cd ..
     rm -rf build2

@@ -51,10 +51,19 @@ namespace ziq
             zstd_ctx = ZSTD_createCCtx();
             ZSTD_CCtx_setParameter(zstd_ctx, ZSTD_c_compressionLevel, zst_level);
             ZSTD_CCtx_setParameter(zstd_ctx, ZSTD_c_checksumFlag, 1);
-            ZSTD_CCtx_setParameter(zstd_ctx, ZSTD_c_nbWorkers, zst_workers);
+            size_t worker_err = ZSTD_CCtx_setParameter(zstd_ctx, ZSTD_c_nbWorkers, zst_workers);
+            if (ZSTD_isError(worker_err))
+                logger->warn("ZIQ: multi-threaded zstd unavailable (%s); compression will be single-threaded",
+                             ZSTD_getErrorName(worker_err));
+            else
+                // Zstd's parallel jobs have a 512 KB minimum; set it explicitly so a 4 MB batch
+                // actually becomes eight jobs instead of a couple of large serial ones.
+                ZSTD_CCtx_setParameter(zstd_ctx, ZSTD_c_jobSize, 512 * 1024);
 
-            // Init buffer
-            output_compressed = new uint8_t[max_buffer_size * sizeof(complex_t)];
+            // The pending batch and its compressed output both need room for the streaming tail.
+            max_output_size = max_buffer_size * sizeof(complex_t);
+            output_compressed = new uint8_t[max_output_size];
+            pending.reserve(4 * 1024 * 1024);
         }
 
         if (cfg.bits_per_sample == 8)
@@ -69,11 +78,17 @@ namespace ziq
             return;
         finished = true;
 
+        if (!pending.empty())
+        {
+            compress_and_write(pending.data(), pending.size());
+            pending.clear();
+        }
+
         ZSTD_inBuffer in = {nullptr, 0, 0};
         size_t ret = 1;
         while (ret != 0)
         {
-            ZSTD_outBuffer out = {output_compressed, max_buffer_size, 0};
+            ZSTD_outBuffer out = {output_compressed, max_output_size, 0};
             ret = ZSTD_compressStream2(zstd_ctx, &out, &in, ZSTD_e_end);
             if (ZSTD_isError(ret))
             {
@@ -103,14 +118,37 @@ namespace ziq
     int ziq_writer::compress_and_write(uint8_t *input, size_t size)
     {
         zstd_input = {input, size, 0};
-        zstd_output = {output_compressed, max_buffer_size, 0};
+        zstd_output = {output_compressed, max_output_size, 0};
 
         while (zstd_input.pos < zstd_input.size)
-            ZSTD_compressStream2(zstd_ctx, &zstd_output, &zstd_input, ZSTD_e_continue);
+        {
+            size_t ret = ZSTD_compressStream2(zstd_ctx, &zstd_output, &zstd_input, ZSTD_e_continue);
+            if (ZSTD_isError(ret))
+            {
+                logger->error("ZIQ compression failed: %s", ZSTD_getErrorName(ret));
+                break;
+            }
+        }
 
         stream.write((char *)output_compressed, zstd_output.pos);
 
         return zstd_output.pos;
+    }
+
+    // Feed the parallel Zstd workers in 4 MB batches. One USRP buffer is under 1 MB, which
+    // only makes one or two 512 KB jobs and leaves most of the worker pool idle; batching
+    // gives it enough independent jobs to use the cores.
+    int ziq_writer::queue_compressed(const uint8_t *input, size_t size)
+    {
+        static constexpr size_t batch_size = 4 * 1024 * 1024;
+
+        pending.insert(pending.end(), input, input + size);
+        if (pending.size() < batch_size)
+            return 0;
+
+        const int written = compress_and_write(pending.data(), pending.size());
+        pending.clear();
+        return written;
     }
 
     int ziq_writer::write(complex_t *input, int size)
@@ -130,7 +168,7 @@ namespace ziq
 
             if (cfg.is_compressed)
             {
-                return compress_and_write((uint8_t *)buffer_i8, size * 2 * sizeof(int8_t));
+                return queue_compressed((uint8_t *)buffer_i8, size * 2 * sizeof(int8_t));
             }
             else
             {
@@ -144,7 +182,7 @@ namespace ziq
 
             if (cfg.is_compressed)
             {
-                return compress_and_write((uint8_t *)buffer_i16, size * 2 * sizeof(int16_t));
+                return queue_compressed((uint8_t *)buffer_i16, size * 2 * sizeof(int16_t));
             }
             else
             {
@@ -156,7 +194,7 @@ namespace ziq
         {
             if (cfg.is_compressed)
             {
-                return compress_and_write((uint8_t *)input, size * sizeof(complex_t));
+                return queue_compressed((uint8_t *)input, size * sizeof(complex_t));
             }
             else
             {

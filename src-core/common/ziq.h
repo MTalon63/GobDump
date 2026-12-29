@@ -4,6 +4,7 @@
 #include <string>
 #include <cstdint>
 #include <fstream>
+#include <vector>
 #include <zstd.h>
 #include "dsp/complex.h"
 
@@ -58,11 +59,14 @@ namespace ziq
         ZSTD_outBuffer zstd_output;
         int zst_outc;
         size_t max_buffer_size = 0;
+        size_t max_output_size = 0;
         uint8_t *output_compressed;
+        std::vector<uint8_t> pending;
 
     private:
         bool finished = false;
         int compress_and_write(uint8_t *input, size_t size);
+        int queue_compressed(const uint8_t *input, size_t size);
 
     public:
         ziq_writer(ziq_cfg cfg, std::ofstream &stream);
