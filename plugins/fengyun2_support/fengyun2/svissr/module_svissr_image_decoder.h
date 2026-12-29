@@ -7,6 +7,7 @@
 
 #include "image/svissr_reader.h"
 #include "pipeline/modules/base/filestream_to_filestream.h"
+#include <atomic>
 #include <thread>
 
 namespace fengyun_svissr
@@ -78,24 +79,31 @@ namespace fengyun_svissr
         std::vector<std::shared_ptr<SVISSRBuffer>> images_queue;
         std::thread images_queue_thread;
 
-        bool images_thread_should_run;
+        std::atomic<bool> images_thread_should_run{false};
         void image_saving_thread_f()
         {
-            while (images_thread_should_run || images_queue.size() > 0)
+            while (true)
             {
-                images_queue_mtx.lock();
-                bool has_images = images_queue.size() > 0;
-                images_queue_mtx.unlock();
-
-                if (has_images)
+                std::shared_ptr<SVISSRBuffer> img;
+                bool keep_running = false;
                 {
-                    images_queue_mtx.lock();
-                    auto img = images_queue[0];
-                    images_queue.erase(images_queue.begin());
-                    images_queue_mtx.unlock();
+                    std::lock_guard<std::mutex> lk(images_queue_mtx);
+                    if (!images_queue.empty())
+                    {
+                        img = images_queue.front();
+                        images_queue.erase(images_queue.begin());
+                    }
+                    keep_running = images_thread_should_run;
+                }
+
+                if (img)
+                {
                     writeImages(*img);
                     continue;
                 }
+
+                if (!keep_running)
+                    break;
 
                 std::this_thread::sleep_for(std::chrono::seconds(1));
             }

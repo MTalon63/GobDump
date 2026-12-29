@@ -49,6 +49,11 @@ namespace fengyun_svissr
 
     SVISSRImageDecoderModule::~SVISSRImageDecoderModule()
     {
+        // Stop the live image saver before joining. It otherwise only stops after a full disk,
+        // so stopping a pass early or tearing the module down left the join hanging forever (and
+        // blocked the recorder UI thread, which called this destructor).
+        images_thread_should_run = false;
+
         delete[] frame;
 
         if (textureID != 0)
