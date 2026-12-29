@@ -31,10 +31,10 @@ namespace satdump
                 std::size_t samplesPerCadu_ = 0;
                 std::size_t probeBytes_ = 0;
                 bool probeDone_ = true;
-                std::unique_ptr<nadirstation::gk2a::LritDecoder> lrit;
-                std::unique_ptr<nadirstation::gk2a::QpskLinkDecoder> qlink;
+                std::unique_ptr<nadirstation::ccsds::BpskLinkDecoder> bpskLink;
+                std::unique_ptr<nadirstation::ccsds::QpskLinkDecoder> qlink;
 
-                // BPSK punctured streams: LritDecoder has no phase hypotheses, so this engine cycles the 2*period puncture alignments (pattern rotation x pair-boundary parity) and restarts the de...
+                // BPSK punctured streams: BpskLinkDecoder has no phase hypotheses, so this engine cycles the 2*period puncture alignments (pattern rotation x pair-boundary parity) and restarts the de...
                 int bpskPunctPeriod_ = 0;
                 int bpskPunctPhase_ = 0;
                 bool bpskPunctLead_ = false;
@@ -42,7 +42,7 @@ namespace satdump
                 std::size_t bpskSymbolsSinceGood_ = 0;
                 std::size_t bpskGoodBefore_ = 0;
                 std::vector<float> bpskPunctIn_;
-                nadirstation::gk2a::PunctureExpander bpskExpander_;
+                nadirstation::ccsds::PunctureExpander bpskExpander_;
 
                 int init(const std::string &constellation, const std::string &conv_rate, bool oqpsk_shift, bool rescue,
                          double rescue_budget, int rescue_threads, int miss_limit)
@@ -71,15 +71,15 @@ namespace satdump
                     if (constellation == "bpsk")
                     {
                         is_bpsk = true;
-                        lrit = std::make_unique<nadirstation::gk2a::LritDecoder>();
-                        lrit->setRescueEnabled(rescue);
-                        lrit->setRescueBudget(rescue_budget);
+                        bpskLink = std::make_unique<nadirstation::ccsds::BpskLinkDecoder>();
+                        bpskLink->setRescueEnabled(rescue);
+                        bpskLink->setRescueBudget(rescue_budget);
                         if (rescue_threads > 0)
-                            lrit->setRescueThreads(rescue_threads);
-                        lrit->setMissLimit(miss_limit);
+                            bpskLink->setRescueThreads(rescue_threads);
+                        bpskLink->setMissLimit(miss_limit);
                         if (period > 0)
                         {
-                            lrit->setPairSlipEnabled(false);
+                            bpskLink->setPairSlipEnabled(false);
                             bpskPunctPeriod_ = period;
                             bpskExpander_.setPeriod(period);
                         }
@@ -89,7 +89,7 @@ namespace satdump
                     {
                         is_bpsk = false;
                         is_qpsk = true;
-                        qlink = std::make_unique<nadirstation::gk2a::QpskLinkDecoder>();
+                        qlink = std::make_unique<nadirstation::ccsds::QpskLinkDecoder>();
                         qlink->setOffsetPairing(offsetPairing_);
                         qlink->setRescueEnabled(rescue);
                         qlink->setRescueBudget(rescue_budget);
@@ -116,7 +116,7 @@ namespace satdump
                 // Initial alignment probe: decode a few CADUs of the first input with every mapping/puncture alignment using a throwaway decoder (rescue off) and keep the one with the most frame-...
                 int scoreForBpsk(int h, const std::vector<float> &in, int use)
                 {
-                    nadirstation::gk2a::LritDecoder t;
+                    nadirstation::ccsds::BpskLinkDecoder t;
                     t.setPairSlipEnabled(false);
                     t.setRescueEnabled(false);
                     std::vector<float> pairs;
@@ -142,7 +142,7 @@ namespace satdump
 
                 int scoreForQpsk(bool legacy, int period, int h, const std::vector<std::complex<float>> &syms)
                 {
-                    nadirstation::gk2a::QpskLinkDecoder t;
+                    nadirstation::ccsds::QpskLinkDecoder t;
                     t.setOffsetPairing(offsetPairing_);
                     t.setRescueEnabled(false);
                     t.setSoftScale(1.12f);
@@ -199,8 +199,8 @@ namespace satdump
                             bpskPunctLead_ = best >= bpskPunctPeriod_;
                             bpskPunctIn_.clear();
                             bpskSymbolsSinceGood_ = 0;
-                            bpskGoodBefore_ = lrit->stats().cadusWithGoodRs + lrit->stats().cadusWithSync;
-                            lrit->restartStream();
+                            bpskGoodBefore_ = bpskLink->stats().cadusWithGoodRs + bpskLink->stats().cadusWithSync;
+                            bpskLink->restartStream();
                         }
                     }
                     else if (is_qpsk)
@@ -255,7 +255,7 @@ namespace satdump
                 static constexpr std::size_t kBatchSoftBytes = 81920;   // ~5 CADUs (1 CADU = 16384 soft bytes)
                 std::vector<int8_t> pending_;
 
-                void feedBatch(const int8_t *soft, int nbytes, std::vector<nadirstation::gk2a::Cadu> &out)
+                void feedBatch(const int8_t *soft, int nbytes, std::vector<nadirstation::ccsds::Cadu> &out)
                 {
                     if (nbytes <= 0)
                         return;
@@ -267,7 +267,7 @@ namespace satdump
                             for (int i = 0; i < nbytes; ++i)
                                 // Match NadirStation's soft scale (its demod symbols have mean |Re|=1, fed at 0.5x); the rescue's BCJR gain (0.05) is calibrated for that scale, so scale the SatDump int8 stream (...
                                 f[std::size_t(i)] = float(soft[i]) * (1.6f / 127.0f);
-                            lrit->feedSoftBits(f, false);
+                            bpskLink->feedSoftBits(f, false);
                         }
                         else
                         {
@@ -286,11 +286,11 @@ namespace satdump
                                     pairs.insert(pairs.begin(), 0.0f);
                                     bpskPunctLead_ = false;
                                 }
-                                lrit->feedSoftBits(pairs, false);
+                                bpskLink->feedSoftBits(pairs, false);
                             }
 
                             // Cycle the puncture phase when no frame marker or RS-valid frame appears.
-                            const std::size_t good = lrit->stats().cadusWithGoodRs + lrit->stats().cadusWithSync;
+                            const std::size_t good = bpskLink->stats().cadusWithGoodRs + bpskLink->stats().cadusWithSync;
                             if (good != bpskGoodBefore_)
                             {
                                 bpskGoodBefore_ = good;
@@ -308,11 +308,11 @@ namespace satdump
                                     bpskPunctPhase_ = (bpskPunctPhase_ + 1) % (2 * bpskPunctPeriod_);
                                     bpskPunctLead_ = bpskPunctPhase_ >= bpskPunctPeriod_;
                                     bpskPunctIn_.clear();
-                                    lrit->restartStream();
+                                    bpskLink->restartStream();
                                 }
                             }
                         }
-                        auto v = lrit->takeCadus();
+                        auto v = bpskLink->takeCadus();
                         for (auto &c : v)
                             out.push_back(std::move(c));
                     }
@@ -331,7 +331,7 @@ namespace satdump
                 }
 
                 // Feed one block of int8 soft symbols (BPSK: 1 byte/symbol; QPSK/OQPSK: I,Q pairs), scaled as produced by PSKDemodModule, and append any completed frames.
-                void feed(const int8_t *soft, int nbytes, std::vector<nadirstation::gk2a::Cadu> &out)
+                void feed(const int8_t *soft, int nbytes, std::vector<nadirstation::ccsds::Cadu> &out)
                 {
                     if (nbytes <= 0)
                         return;
@@ -350,7 +350,7 @@ namespace satdump
                         pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(usable));
                 }
 
-                void flush(std::vector<nadirstation::gk2a::Cadu> &out)
+                void flush(std::vector<nadirstation::ccsds::Cadu> &out)
                 {
                     if (!probeDone_)
                         runProbe();
@@ -364,15 +364,15 @@ namespace satdump
                     }
                     if (is_bpsk)
                     {
-                        lrit->flushDecoder();
-                        auto v = lrit->takeCadus();
+                        bpskLink->flushDecoder();
+                        auto v = bpskLink->takeCadus();
                         for (auto &c : v)
                             out.push_back(std::move(c));
                     }
                 }
 
-                const nadirstation::gk2a::DecodeStats &stats() const { return is_bpsk ? lrit->stats() : qlink->stats(); }
-                bool frameLocked() const { return is_bpsk ? lrit->frameLocked() : qlink->frameLocked(); }
+                const nadirstation::ccsds::DecodeStats &stats() const { return is_bpsk ? bpskLink->stats() : qlink->stats(); }
+                bool frameLocked() const { return is_bpsk ? bpskLink->frameLocked() : qlink->frameLocked(); }
             };
 
             CCSDSConvConcatDecoderModule::CCSDSConvConcatDecoderModule(std::string input_file, std::string output_file_hint, nlohmann::json parameters)
@@ -971,10 +971,10 @@ namespace satdump
                 cleanup();
             }
 
-            // Optional path: NadirStation's LritDecoder (BPSK) or QpskLinkDecoder (QPSK/OQPSK) instead of the SatDump Viterbi/deframer/RS chain.
+            // Optional path: NadirStation's BpskLinkDecoder (BPSK) or QpskLinkDecoder (QPSK/OQPSK) instead of the SatDump Viterbi/deframer/RS chain.
             void CCSDSConvConcatDecoderModule::processNadir()
             {
-                std::vector<nadirstation::gk2a::Cadu> frames;
+                std::vector<nadirstation::ccsds::Cadu> frames;
                 std::vector<complex_t> mer_buf;
                 while (should_run())
                 {

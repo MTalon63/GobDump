@@ -19,7 +19,7 @@
 #define NADIR_BCJR_SSE2 0
 #endif
 
-namespace nadirstation::gk2a {
+namespace nadirstation::ccsds {
 
 class BcjrK7 {
     // Parity of a 7-bit value (no compiler builtin, so this builds the same everywhere).
@@ -234,4 +234,4 @@ private:
     }
 };
 
-}  // namespace nadirstation::gk2a
+}  // namespace nadirstation::ccsds

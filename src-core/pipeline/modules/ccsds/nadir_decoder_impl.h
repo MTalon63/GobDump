@@ -1,4 +1,4 @@
-// NadirStation's CCSDS concatenated decoder (LritDecoder / QpskLinkDecoder / ViterbiDecoder /
+// NadirStation's CCSDS concatenated decoder (BpskLinkDecoder / QpskLinkDecoder / ViterbiDecoder /
 // RS(255,223) errors+erasures / BCJR rescue) for the optional decoder_engine="nadir" path of
 // CCSDSConvConcatDecoderModule. Copied from NadirStation src/gk2adecoder.{h,cpp} + src/bcjr.h
 // (https://github.com/AGcovStudio/NadirStation), Copyright (C) 2026 AGcov (BI2QYN), AGPL-3.0.
@@ -7,12 +7,19 @@
 // C++17 adaptation: std::span replaced by pointer+count in decodeQuantized()/decodePairs().
 #pragma once
 #include "bcjr.h"
-// GEO-KOMPSAT-2A LRIT demodulation and framing.
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#define CCSDS_AVX2_DISPATCH 1
+#define CCSDS_AVX2_TARGET __attribute__((target("avx2")))
+#else
+#define CCSDS_AVX2_DISPATCH 0
+#endif
+// CCSDS concatenated coding for a 1024-byte-CADU downlink (BPSK or QPSK).
 //
-// GK-2A is a different spacecraft with a different downlink service from FY-2, so nothing in the
-// FY-2 decoder applies. Every parameter here comes from the operator's specification, the NMSC
-// "GK2A LRIT Mission Specification Document", Issue 1.0, 31 May 2019, which is held in
-// docs_official/GK2A_LRIT_Mission_Specification_v1.0.pdf. The passages that fix the chain:
+// The chain parameters below were originally taken from the GEO-KOMPSAT-2A LRIT service
+// specification (NMSC "GK2A LRIT Mission Specification Document", Issue 1.0, 31 May 2019,
+// docs_official/GK2A_LRIT_Mission_Specification_v1.0.pdf). The decoder itself is generic.
+// The passages that fix the chain:
 //
 //   Table 9.1, physical layer
 //     Downloading frequency 1692.14 MHz, bandwidth 1 MHz
@@ -48,7 +55,7 @@
 #include <string>
 #include <vector>
 
-namespace nadirstation::gk2a {
+namespace nadirstation::ccsds {
 
 // Specification values, at namespace scope because both the frame layer and the Viterbi decoder
 // need them and neither owns the other.
@@ -214,10 +221,10 @@ struct DecodeStats {
     std::vector<uint8_t> vcidHistogram;   // 64 entries
 };
 
-// Physical and data link layers of the LRIT downlink.
-class LritDecoder {
+// Physical and data link layers of a CCSDS concatenated-coding link (BPSK).
+class BpskLinkDecoder {
 public:
-    LritDecoder();
+    BpskLinkDecoder();
 
     // Feed soft symbols in the range roughly [-1, +1]; positive means a bit of 1 under the
     // non-inverted convention. Hard bits are accepted too, as 0/1, through feedHardBits().
@@ -263,7 +270,7 @@ public:
     bool polarityInverted() const { return inverted_; }
 
     // The constants above are at namespace scope so the Viterbi decoder can share them; these
-    // mirror them for callers that have a LritDecoder in hand.
+    // mirror them for callers that have a BpskLinkDecoder in hand.
     static constexpr int kSyncBits = 32;      // 0x1ACFFC1D
 
     // The randomiser sequence of CCSDS 131.0-B-3, applied to the frame after the sync marker.
@@ -356,7 +363,7 @@ private:
 };
 
 
-// GK-2A HRIT data link on QPSK symbols (Mission Specification, HRIT, Table 9.1: NRZ-L/QPSK,
+// QPSK data link (Mission Specification Table 9.1: NRZ-L/QPSK,
 // 3 Mbps before the rate-1/2 K=7 code, RS(255,223) depth 4, 1024-byte CADU, no G2 inversion).
 //
 // Each QPSK symbol carries one code pair, G1 on I and G2 on Q. The carrier loop locks at any of
@@ -414,7 +421,7 @@ public:
     bool mappingHeld() const { return everLocked_ && symbolsSinceGood_ <= kHoldSymbols; }
     void reset();
     // Soft scale applied before the Viterbi clip at |1|: 0.5 keeps noisy symbols out of clipping
-    // (same tuning as the LRIT path).
+    // (same tuning as the BPSK path).
     void setSoftScale(float s) { scale_ = s; }
     void setRescueEnabled(bool on) { dec_.setRescueEnabled(on); }
     void setRescueBudget(double ratio) { dec_.setRescueBudget(ratio); }
@@ -461,7 +468,7 @@ public:
 private:
     void feedDepunctured(const std::vector<float>& serial);
     void feedDepuncturedGeneric(const std::vector<float>& serial);
-    LritDecoder dec_;
+    BpskLinkDecoder dec_;
     bool offsetPairing_ = false;
     bool punctured34_ = false;
     int punctPeriod_ = 0;
@@ -504,9 +511,9 @@ unsigned rsRecoverConventional(std::vector<uint8_t>& cadu, const std::vector<flo
 // Convenience: the specification's frame length and offsets.
 constexpr std::size_t kCaduPayloadBytes = kCaduBytes - 4;   // 1020
 
-}  // namespace nadirstation::gk2a
+}  // namespace nadirstation::ccsds
 
-// GK-2A LRIT demodulation and framing. See gk2adecoder.h for the specification references.
+// CCSDS QPSK/OQPSK link decoder. See the notes near the top for the specification references.
 //
 // This file was rebuilt after a patch script replaced the whole of the first anonymous namespace,
 // which silently removed three helpers other functions depend on: popcount8, buildRandomiserByte
@@ -531,7 +538,7 @@ constexpr std::size_t kCaduPayloadBytes = kCaduBytes - 4;   // 1020
 #include <emmintrin.h>
 #endif
 
-namespace nadirstation::gk2a {
+namespace nadirstation::ccsds {
 namespace {
 
 // ---------------------------------------------------------------------------------------------
@@ -704,7 +711,7 @@ const Gf256& gf() {
 // Randomiser access
 // ---------------------------------------------------------------------------------------------
 
-const std::vector<uint8_t>& LritDecoder::randomiserBits() {
+const std::vector<uint8_t>& BpskLinkDecoder::randomiserBits() {
     static const std::vector<uint8_t> byteSeq = [] {
         const auto a = buildRandomiserByte();
         return std::vector<uint8_t>(a.begin(), a.end());
@@ -773,6 +780,26 @@ inline int softToSigned(float v) {
     return static_cast<int>(std::lround(std::clamp(v, -1.0f, 1.0f) * 127.0f));
 }
 
+// Bulk version of softToSigned: four floats at a time (SSE2), same clamp to [-1,1] and *127
+// rounding. Replaces one std::lround call per soft bit, which dominated the Viterbi feed.
+inline void softToSignedBlock(const float* src, std::int8_t* dst, std::size_t n) {
+    std::size_t i = 0;
+#if defined(__SSE2__)
+    const __m128 lo = _mm_set1_ps(-1.0f), hi = _mm_set1_ps(1.0f), sc = _mm_set1_ps(127.0f);
+    for (; i + 4 <= n; i += 4) {
+        __m128 v = _mm_loadu_ps(src + i);
+        v = _mm_and_ps(v, _mm_cmpord_ps(v, v));   // NaN -> 0, matching softToSigned
+        v = _mm_min_ps(_mm_max_ps(v, lo), hi);
+        __m128i q = _mm_cvtps_epi32(_mm_mul_ps(v, sc));
+        q = _mm_packs_epi32(q, q);
+        q = _mm_packs_epi16(q, q);
+        const int w = _mm_cvtsi128_si32(q);
+        std::memcpy(dst + i, &w, 4);
+    }
+#endif
+    for (; i < n; ++i) dst[i] = static_cast<std::int8_t>(softToSigned(src[i]));
+}
+
 }  // namespace
 
 // One trellis step on the 64-state trellis. A branch scores +s for an expected 0 and -s for an
@@ -781,7 +808,7 @@ inline int softToSigned(float v) {
 // Butterfly form: new states 2i and 2i+1 both come from old states i and i+32. Metrics are 16-bit
 // and re-referenced to state 0 every step; their spread is bounded by the code's memory times the
 // largest branch metric (about 7 * 508), far inside the 16-bit range. With SSE2 eight states go
-// through one instruction, which is what makes 3 Mbit/s (GK-2A HRIT) run in real time.
+// through one instruction, which is what makes 3 Mbit/s links run in real time.
 namespace {
 struct ButterflySigns {
     // For butterfly i: sign of s0 and s1 in the branch metric of each of the four transitions
@@ -801,10 +828,74 @@ struct ButterflySigns {
     }
 };
 const ButterflySigns& butterflySigns() { static const ButterflySigns b; return b; }
+
+#if CCSDS_AVX2_DISPATCH
+inline bool ccsdsAvx2Available() {
+    static const bool ok = [] { __builtin_cpu_init(); return __builtin_cpu_supports("avx2"); }();
+    return ok;
+}
+
+// AVX2 twin of ViterbiDecoder::step: same 64-state butterfly, 16 states per instruction.
+#define CCSDS_LDU(p) _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p))
+CCSDS_AVX2_TARGET inline void viterbiStepAvx2(std::int16_t* metric, const ButterflySigns& g,
+                                             int s0, int s1, int bonus0, int bonus1, std::uint64_t& word) {
+    const __m256i v0 = _mm256_set1_epi16(static_cast<short>(s0));
+    const __m256i v1 = _mm256_set1_epi16(static_cast<short>(s1));
+    const __m256i vb0 = _mm256_set1_epi16(static_cast<short>(bonus0));
+    const __m256i vb1 = _mm256_set1_epi16(static_cast<short>(bonus1));
+    alignas(32) std::int16_t next[64];
+    std::uint64_t w = 0;
+    for (int k = 0; k < 2; ++k) {
+        const int o = 16 * k;
+        const __m256i a = CCSDS_LDU(metric + o);
+        const __m256i b = CCSDS_LDU(metric + 32 + o);
+        const __m256i bmA0 = _mm256_add_epi16(_mm256_mullo_epi16(v0, CCSDS_LDU(g.a0s0 + o)), _mm256_mullo_epi16(v1, CCSDS_LDU(g.a0s1 + o)));
+        const __m256i bmA1 = _mm256_add_epi16(_mm256_mullo_epi16(v0, CCSDS_LDU(g.a1s0 + o)), _mm256_mullo_epi16(v1, CCSDS_LDU(g.a1s1 + o)));
+        const __m256i bmB0 = _mm256_add_epi16(_mm256_mullo_epi16(v0, CCSDS_LDU(g.b0s0 + o)), _mm256_mullo_epi16(v1, CCSDS_LDU(g.b0s1 + o)));
+        const __m256i bmB1 = _mm256_add_epi16(_mm256_mullo_epi16(v0, CCSDS_LDU(g.b1s0 + o)), _mm256_mullo_epi16(v1, CCSDS_LDU(g.b1s1 + o)));
+        const __m256i x0 = _mm256_add_epi16(a, bmA0), y0 = _mm256_add_epi16(b, bmB0);
+        const __m256i x1 = _mm256_add_epi16(a, bmA1), y1 = _mm256_add_epi16(b, bmB1);
+        const __m256i even = _mm256_add_epi16(_mm256_max_epi16(x0, y0), vb0);
+        const __m256i odd  = _mm256_add_epi16(_mm256_max_epi16(x1, y1), vb1);
+        const __m256i de = _mm256_cmpgt_epi16(y0, x0);
+        const __m256i dd = _mm256_cmpgt_epi16(y1, x1);
+        const __m256i lo = _mm256_unpacklo_epi16(even, odd);
+        const __m256i hi = _mm256_unpackhi_epi16(even, odd);
+        const __m256i n0 = _mm256_permute2x128_si256(lo, hi, 0x20);
+        const __m256i n1 = _mm256_permute2x128_si256(lo, hi, 0x31);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(next + 2 * o), n0);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(next + 2 * o + 16), n1);
+        const __m256i dlo = _mm256_unpacklo_epi16(de, dd);
+        const __m256i dhi = _mm256_unpackhi_epi16(de, dd);
+        const __m256i d0 = _mm256_permute2x128_si256(dlo, dhi, 0x20);
+        const __m256i d1 = _mm256_permute2x128_si256(dlo, dhi, 0x31);
+        const __m128i p0 = _mm_packs_epi16(_mm256_castsi256_si128(d0), _mm256_extracti128_si256(d0, 1));
+        const __m128i p1 = _mm_packs_epi16(_mm256_castsi256_si128(d1), _mm256_extracti128_si256(d1, 1));
+        const std::uint32_t bits0 = static_cast<std::uint16_t>(_mm_movemask_epi8(p0));
+        const std::uint32_t bits1 = static_cast<std::uint16_t>(_mm_movemask_epi8(p1));
+        w |= (static_cast<std::uint64_t>(bits0) | (static_cast<std::uint64_t>(bits1) << 16)) << (32 * k);
+    }
+    const __m256i ref = _mm256_set1_epi16(next[0]);
+    for (int k = 0; k < 4; ++k) {
+        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(next + 16 * k));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(metric + 16 * k), _mm256_sub_epi16(v, ref));
+    }
+    word = w;
+}
+#undef CCSDS_LDU
+#endif
 }  // namespace
 
 void ViterbiDecoder::step(int s0, int s1, int bonus0, int bonus1) {
     const ButterflySigns& g = butterflySigns();
+#if CCSDS_AVX2_DISPATCH
+    if (ccsdsAvx2Available()) {
+        std::uint64_t w = 0;
+        viterbiStepAvx2(metric_, g, s0, s1, bonus0, bonus1, w);
+        decisions_.push_back(w);
+        return;
+    }
+#endif
 #if defined(__SSE2__)
     const __m128i v0 = _mm_set1_epi16(static_cast<short>(s0));
     const __m128i v1 = _mm_set1_epi16(static_cast<short>(s1));
@@ -1350,21 +1441,21 @@ unsigned rsRecoverConventional(std::vector<uint8_t>& cadu, const std::vector<flo
 
 void derandomise(std::vector<uint8_t>& frame) {
     if (frame.size() <= 4) return;
-    const auto& seq = LritDecoder::randomiserBits();
+    const auto& seq = BpskLinkDecoder::randomiserBits();
     for (std::size_t i = 4; i < frame.size(); ++i)
         frame[i] = static_cast<std::uint8_t>(frame[i] ^ seq[(i - 4) % seq.size()]);
 }
 
 // ---------------------------------------------------------------------------------------------
-// LritDecoder
+// BpskLinkDecoder
 // ---------------------------------------------------------------------------------------------
 
-LritDecoder::LritDecoder() {
+BpskLinkDecoder::BpskLinkDecoder() {
     stats_.vcidHistogram.assign(64, 0);
     reset();
 }
 
-void LritDecoder::reset() {
+void BpskLinkDecoder::reset() {
     viterbi_.resetStream();
     stats_ = DecodeStats{};
     bitBuffer_.clear();
@@ -1386,7 +1477,7 @@ void LritDecoder::reset() {
     stats_.vcidHistogram.assign(64, 0);
 }
 
-void LritDecoder::feedSoftBits(const std::vector<float>& soft, bool final) {
+void BpskLinkDecoder::feedSoftBits(const std::vector<float>& soft, bool final) {
     // The code has rate 1/2, so bit k is recovered from symbols 2k and 2k+1. A block that ends on
     // an odd symbol count therefore leaves one symbol without a partner, and it must be held over
     // rather than dropped: dropping it shifts every later pairing by one symbol relative to the
@@ -1437,9 +1528,11 @@ void LritDecoder::feedSoftBits(const std::vector<float>& soft, bool final) {
     if (rescueEnabled_) {
         const std::size_t base = softBuf_.size();
         softBuf_.resize(base + symbols.size());
-        for (std::size_t i = 0; i < symbols.size(); ++i) softBuf_[base + i] = static_cast<std::int8_t>(softToSigned(symbols[i]));
+        softToSignedBlock(symbols.data(), softBuf_.data() + base, symbols.size());
     }
-    const std::vector<uint8_t> bits = viterbi_.decodeStreaming(symbols, final);
+    std::vector<std::int8_t> quantised(symbols.size());
+    softToSignedBlock(symbols.data(), quantised.data(), symbols.size());
+    const std::vector<uint8_t> bits = viterbi_.decodeQuantized(quantised.data(), quantised.size(), final);
     stats_.softBitsUsed += symbols.size();
     if (final) { pendingSoft_ = 0.0f; hasPending_ = false; }   // a new transmission starts its own pairing
     if (final) viterbi_.resetStream();
@@ -1468,13 +1561,13 @@ void LritDecoder::feedSoftBits(const std::vector<float>& soft, bool final) {
     }
 }
 
-void LritDecoder::feedHardBits(const std::vector<uint8_t>& bits) {
+void BpskLinkDecoder::feedHardBits(const std::vector<uint8_t>& bits) {
     stats_.bitsIn += bits.size();
     bitBuffer_.insert(bitBuffer_.end(), bits.begin(), bits.end());
     processPending();
 }
 
-void LritDecoder::flushDecoder() {
+void BpskLinkDecoder::flushDecoder() {
     const std::vector<uint8_t> bits = viterbi_.flush();
     viterbi_.resetStream();
     bitBuffer_.insert(bitBuffer_.end(), bits.begin(), bits.end());
@@ -1482,7 +1575,7 @@ void LritDecoder::flushDecoder() {
     processPending();
 }
 
-int LritDecoder::asmErrorsAt(std::size_t bitOffset, bool* inverted) const {
+int BpskLinkDecoder::asmErrorsAt(std::size_t bitOffset, bool* inverted) const {
     int normal = 0;
     for (int i = 0; i < kSyncBits; ++i) {
         const std::uint8_t bit = bitBuffer_[bitOffset + static_cast<std::size_t>(i)];
@@ -1585,7 +1678,7 @@ private:
     bool quit_ = false;
 };
 
-int LritDecoder::defaultRescueThreads() {
+int BpskLinkDecoder::defaultRescueThreads() {
     // Two cores are left for the demodulator and the interface.
     const unsigned cores = std::thread::hardware_concurrency();
     return static_cast<int>(std::clamp<unsigned>(cores > 2 ? cores - 2 : 1, 1, 8));
@@ -1594,7 +1687,7 @@ int LritDecoder::defaultRescueThreads() {
 // The part of a frame's decoding that depends only on the buffers: the bytes at this position,
 // derandomised, and Reed-Solomon. No decoder state is read or written, so it can run on any thread
 // while the buffers are not being changed.
-LritDecoder::FrameBody LritDecoder::hardDecode(std::size_t bitOffset, bool inverted, int asmErrors) const {
+BpskLinkDecoder::FrameBody BpskLinkDecoder::hardDecode(std::size_t bitOffset, bool inverted, int asmErrors) const {
     FrameBody f;
     f.valid = true;
     f.bitOffset = bitOffset;
@@ -1602,13 +1695,18 @@ LritDecoder::FrameBody LritDecoder::hardDecode(std::size_t bitOffset, bool inver
     f.asmErrors = asmErrors;
     std::vector<std::uint8_t>& plain = f.plain;
     plain.resize(kCaduBytes);
-    for (std::size_t b = 0; b < static_cast<std::size_t>(kCaduBytes); ++b) {
-        std::uint8_t byte = 0;
-        for (int i = 0; i < 8; ++i)
-            byte = static_cast<std::uint8_t>(
-                (byte << 1) | bitBuffer_[bitOffset + b * 8 + static_cast<std::size_t>(i)]);
-        if (inverted) byte = static_cast<std::uint8_t>(~byte);
-        plain[b] = byte;
+    // Eight 0/1 bytes at a time: multiply by the bit-gather constant and take the top byte.
+    // bitBuffer_ stores one bit per byte, so the eight inputs land on distinct bit positions
+    // (56..63) with no carries between them.
+    {
+        const std::uint8_t* bp = bitBuffer_.data() + bitOffset;
+        for (std::size_t b = 0; b < static_cast<std::size_t>(kCaduBytes); ++b) {
+            std::uint64_t w;
+            std::memcpy(&w, bp + b * 8, 8);
+            std::uint8_t byte = static_cast<std::uint8_t>((w * 0x8040201008040201ULL) >> 56);
+            if (inverted) byte = static_cast<std::uint8_t>(~byte);
+            plain[b] = byte;
+        }
     }
     // The marker bytes are rewritten to the marker itself: a frame accepted with marker bit
     // errors would otherwise carry them on to anything that re-checks bytes 0..3.
@@ -1634,9 +1732,13 @@ LritDecoder::FrameBody LritDecoder::hardDecode(std::size_t bitOffset, bool inver
     // frame's (VCID | 0x3F, VCID 63) comes out with six low bits of 0xC0 = 0: filler and data
     // swapped places exactly, which silently discarded every data frame and sent every filler
     // frame on to the packet reassembler.
-    const auto& seq = LritDecoder::randomiserBits();
-    for (std::size_t i = 4; i < plain.size(); ++i)
-        plain[i] = static_cast<std::uint8_t>(plain[i] ^ seq[(i - 4) % seq.size()]);
+    const auto& seq = BpskLinkDecoder::randomiserBits();
+    const std::size_t sl = seq.size();
+    for (std::size_t base = 4; base < plain.size(); base += sl) {
+        const std::size_t n = std::min(sl, plain.size() - base);
+        for (std::size_t k = 0; k < n; ++k)
+            plain[base + k] = static_cast<std::uint8_t>(plain[base + k] ^ seq[k]);
+    }
 
     // Reed-Solomon correction before anything is read out of the frame, so the header fields come
     // from the corrected bytes. rsCorrect leaves a frame it cannot correct untouched, and that frame
@@ -1645,7 +1747,7 @@ LritDecoder::FrameBody LritDecoder::hardDecode(std::size_t bitOffset, bool inver
     return f;
 }
 
-void LritDecoder::rescueInto(FrameBody& f, std::chrono::steady_clock::time_point deadline) const {
+void BpskLinkDecoder::rescueInto(FrameBody& f, std::chrono::steady_clock::time_point deadline) const {
     f.rescueAttempted = true;
     std::vector<uint8_t> better = f.plain;
     if (rescueFrame(f.bitOffset, f.inverted, f.asmErrors, better, deadline)) {
@@ -1663,7 +1765,7 @@ void LritDecoder::rescueInto(FrameBody& f, std::chrono::steady_clock::time_point
 // frames in order exactly as before and finds their results ready (assembleAt). A frame it asks
 // for that is not here -- lock just acquired, a polarity change -- is decoded in line as before.
 // Nothing about which frames are accepted changes; only where the work is done.
-void LritDecoder::precomputeFrames() {
+void BpskLinkDecoder::precomputeFrames() {
     frameCache_.clear();
     if (!rescueEnabled_ || !locked_ || rescueThreads_ < 2) return;
     using Clock = std::chrono::steady_clock;
@@ -1715,7 +1817,7 @@ void LritDecoder::precomputeFrames() {
     }
 }
 
-void LritDecoder::assembleAt(std::size_t bitOffset, bool inverted, int asmErrors, Cadu* out) {
+void BpskLinkDecoder::assembleAt(std::size_t bitOffset, bool inverted, int asmErrors, Cadu* out) {
     Cadu cadu;
     cadu.syncFound = true;
     cadu.asmBitErrors = asmErrors;
@@ -1814,7 +1916,7 @@ void LritDecoder::assembleAt(std::size_t bitOffset, bool inverted, int asmErrors
 // has almost nothing left to guess in the fourth, and with one known it still sheds most of its
 // errors, so a frame a single pass loses by a few bytes per codeword comes back after one or two
 // rounds. The known marker bits at both ends of the frame are used the same way.
-bool LritDecoder::rescueFrame(std::size_t bitOffset, bool inverted, int asmErrors, std::vector<uint8_t>& plain,
+bool BpskLinkDecoder::rescueFrame(std::size_t bitOffset, bool inverted, int asmErrors, std::vector<uint8_t>& plain,
                               std::chrono::steady_clock::time_point deadline) const {
     constexpr std::size_t kFrameBits = static_cast<std::size_t>(kCaduBytes) * 8;
     constexpr int kMaxRounds = 6;
@@ -2077,7 +2179,7 @@ bool LritDecoder::rescueFrame(std::size_t bitOffset, bool inverted, int asmError
     return true;
 }
 
-void LritDecoder::acceptCadu(Cadu&& cadu) {
+void BpskLinkDecoder::acceptCadu(Cadu&& cadu) {
     ++stats_.cadusAssembled;
     if (cadu.syncFound) ++stats_.cadusWithSync;
     if (cadu.rsOk) ++stats_.cadusWithGoodRs;
@@ -2091,7 +2193,7 @@ void LritDecoder::acceptCadu(Cadu&& cadu) {
     ready_.push_back(std::move(cadu));
 }
 
-void LritDecoder::processPending() {
+void BpskLinkDecoder::processPending() {
     const std::size_t needBits = static_cast<std::size_t>(kCaduBytes) * 8;
     precomputeFrames();
     while (true) {
@@ -2188,7 +2290,7 @@ void LritDecoder::processPending() {
     }
 }
 
-void LritDecoder::restartStream() {
+void BpskLinkDecoder::restartStream() {
     viterbi_.resetStream();
     bitBuffer_.clear();
     softBuf_.clear();
@@ -2314,10 +2416,10 @@ void QpskLinkDecoder::feedSymbols(const std::vector<std::complex<float>>& symbol
     }
 }
 
-std::vector<Cadu> LritDecoder::takeCadus() {
+std::vector<Cadu> BpskLinkDecoder::takeCadus() {
     std::vector<Cadu> out;
     out.swap(ready_);
     return out;
 }
 
-}  // namespace nadirstation::gk2a
+}  // namespace nadirstation::ccsds
