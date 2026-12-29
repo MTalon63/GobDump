@@ -262,11 +262,14 @@ nlohmann::json USRPSource::get_settings()
 
 void USRPSource::open()
 {
+    usrp_streamer.reset();
+    usrp_device.reset();
     open_sdr();
     is_open = true;
     device_lost = false;
     open_channel();
-    usrp_device.reset();
+    // Keep usrp_device open here too: start() reuses this handle, so the first Start does not
+    // enumerate and load the FPGA a second time after the source was selected.
 }
 
 void USRPSource::start_status_worker(uhd::usrp::multi_usrp::sptr dev, int chan)
@@ -304,6 +307,9 @@ void USRPSource::start_status_worker(uhd::usrp::multi_usrp::sptr dev, int chan)
                     // Both readings come from the channel actually streaming, not always channel 0.
                     for (const std::string &name : dev->get_rx_sensor_names(chan))
                     {
+                        if (st->stop)
+                            break;
+
                         if (!available.empty())
                             available += ",";
                         available += name;
@@ -412,15 +418,11 @@ void USRPSource::stop_status_worker()
 
     if (status_thread.joinable())
     {
-        // Never block the UI on a device that has stopped answering; the worker keeps the device
-        // alive through its own reference, so detaching is safe.
-        for (int i = 0; i < 30 && !status_state->done; i++)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-
-        if (status_state->done)
-            status_thread.join();
-        else
-            status_thread.detach();
+        // Always join: detaching left a JNI-attached UHD worker alive while stop() tore the
+        // device down. The worker then dropped the last device reference on its own thread (or
+        // raced the streamer teardown), corrupting libusb's Android JNI state and crashing later
+        // in pthread key cleanup. The sensor call itself is bounded by UHD's control timeout.
+        status_thread.join();
     }
 }
 
@@ -428,13 +430,20 @@ void USRPSource::start()
 {
     DSPSampleSource::start();
     thread_should_run = false;
-    device_lost = false;
 
+    const bool need_open = device_lost || !usrp_device;
     usrp_streamer.reset();
-    usrp_device.reset();
 
-    open_sdr();
-    open_channel();
+    // Keep the device open across Stop/Start so a new Start reuses the existing USB handle
+    // instead of re-enumerating it. Reopening after a stream has run can hit a still-claimed
+    // libusb interface in the same process, which UHD reports as "USRP device not found".
+    if (need_open)
+    {
+        usrp_device.reset();
+        open_sdr();
+        open_channel();
+    }
+    device_lost = false;
     // Reference clock selection before starting a stream
     usrp_device->set_clock_source(clock_source);
     usrp_device->set_time_source(clock_source);
@@ -525,10 +534,7 @@ void USRPSource::stop()
     // the yanked cable left in flight, gives up after 2 s and aborts the process. The handles
     // are left to the process teardown instead - one leaked device per unplug.
     if (!device_lost)
-    {
-        usrp_streamer.reset();
-        usrp_device.reset();
-    }
+        usrp_streamer.reset(); // keep usrp_device open for the next start()
 
     if (device_lost)
         logger->error("USRP device disconnected. Reconnect it and press Start again.");
@@ -536,7 +542,15 @@ void USRPSource::stop()
     is_started = false;
 }
 
-void USRPSource::close() { is_open = false; }
+void USRPSource::close()
+{
+    if (!device_lost)
+    {
+        usrp_streamer.reset();
+        usrp_device.reset();
+    }
+    is_open = false;
+}
 
 void USRPSource::set_frequency(uint64_t frequency)
 {
@@ -565,6 +579,10 @@ void USRPSource::drawControlUI()
 
     if (RImGui::Combo("Channel", &channel, channel_option_str.c_str()) && is_open)
     {
+        // The device is kept open between Stop and Start now, so release it before re-opening
+        // with the new channel.
+        usrp_streamer.reset();
+        usrp_device.reset();
         try
         {
             open_sdr();
@@ -573,9 +591,8 @@ void USRPSource::drawControlUI()
         catch (const std::exception &e)
         {
             logger->error("Could not switch USRP channel: %s", e.what());
+            usrp_device.reset();
         }
-        usrp_streamer.reset();
-        usrp_device.reset();
     }
 
     RImGui::Combo("Antenna", &antenna, antenna_option_str.c_str());
