@@ -45,7 +45,7 @@ namespace satdump
                 nadirstation::ccsds::PunctureExpander bpskExpander_;
 
                 int init(const std::string &constellation, const std::string &conv_rate, bool oqpsk_shift, bool rescue,
-                         double rescue_budget, int rescue_threads, int miss_limit)
+                         double rescue_budget, int rescue_threads, int miss_limit, float ber_threshold, int outsync_after)
                 {
                     int period = 0;
                     if (conv_rate == "2/3")
@@ -77,6 +77,7 @@ namespace satdump
                         if (rescue_threads > 0)
                             bpskLink->setRescueThreads(rescue_threads);
                         bpskLink->setMissLimit(miss_limit);
+                        bpskLink->setViterbiBerParams(ber_threshold, outsync_after);
                         if (period > 0)
                         {
                             bpskLink->setPairSlipEnabled(false);
@@ -96,6 +97,7 @@ namespace satdump
                         if (rescue_threads > 0)
                             qlink->setRescueThreads(rescue_threads);
                         qlink->setMissLimit(miss_limit);
+                        qlink->setViterbiBerParams(ber_threshold, outsync_after);
                         qlink->setSoftScale(1.12f); // see BPSK scale note above: SatDump QPSK int8 RMS 70.7 -> ~79
                         if (conv_rate == "3/4")
                         {
@@ -373,6 +375,8 @@ namespace satdump
 
                 const nadirstation::ccsds::DecodeStats &stats() const { return is_bpsk ? bpskLink->stats() : qlink->stats(); }
                 bool frameLocked() const { return is_bpsk ? bpskLink->frameLocked() : qlink->frameLocked(); }
+                float viterbiBer() const { return is_bpsk ? bpskLink->viterbiBer() : qlink->viterbiBer(); }
+                bool viterbiLocked() const { return is_bpsk ? bpskLink->viterbiLocked() : qlink->viterbiLocked(); }
             };
 
             CCSDSConvConcatDecoderModule::CCSDSConvConcatDecoderModule(std::string input_file, std::string output_file_hint, nlohmann::json parameters)
@@ -433,7 +437,8 @@ namespace satdump
                             d_nadir_miss_limit = parameters["miss_limit"].get<int>();
                         nadir_engine = std::make_unique<NadirCcsdsEngine>();
                         if (nadir_engine->init(cs, conv, d_oqpsk_shift, d_nadir_rescue, d_nadir_rescue_budget,
-                                               d_nadir_rescue_threads, d_nadir_miss_limit))
+                                               d_nadir_rescue_threads, d_nadir_miss_limit,
+                                               d_viterbi_ber_threasold, d_viterbi_outsync_after))
                         {
                             d_nadir_decoder = true;
                             logger->info("CCSDS Concatenated Decoder : using NadirStation decoder engine (%s r=%s, rescue %s)",
@@ -1000,8 +1005,6 @@ namespace satdump
                                 mer_db = m;
                                 if (m > peak_mer) peak_mer = m;
                                 avg_mer = avg_mer * 0.99f + m * 0.01f;
-                                const float lin = std::pow(10.0f, m * 0.1f);
-                                viterbi_ber = 0.5f * std::erfc(std::sqrt(lin * 0.5f));
                             }
                         }
                     }
@@ -1015,7 +1018,8 @@ namespace satdump
                         if (d_rs_usecheck ? valid : (c.syncFound || valid))
                             write_data(c.bytes.data(), d_cadu_bytes);
                     }
-                    viterbi_lock = nadir_engine->frameLocked() ? 1 : 0;
+                    viterbi_lock = nadir_engine->viterbiLocked() ? 1 : 0;
+                    viterbi_ber = nadir_engine->viterbiBer();
                 }
                 frames.clear();
                 nadir_engine->flush(frames);
@@ -1036,16 +1040,17 @@ namespace satdump
 
                 if (d_nadir_decoder && nadir_engine)
                 {
-                    const bool locked = nadir_engine->frameLocked();
-                    v["deframer_lock"] = locked;
-                    v["viterbi_lock"] = locked ? 1 : 0;
-                    v["viterbi_ber"] = viterbi_ber;
+                    const bool defLocked = nadir_engine->frameLocked();
+                    const bool vitLocked = nadir_engine->viterbiLocked();
+                    v["deframer_lock"] = defLocked;
+                    v["viterbi_lock"] = vitLocked ? 1 : 0;
+                    v["viterbi_ber"] = nadir_engine->viterbiBer();
                     v["mer_db"] = mer_db;
                     v["peak_mer"] = peak_mer;
                     v["avg_mer"] = avg_mer;
                     v["viterbi_rate"] = d_conv_type;
-                    v["viterbi_state"] = locked ? "SYNCED" : "NOSYNC";
-                    v["deframer_state"] = locked ? "SYNCED" : "NOSYNC";
+                    v["viterbi_state"] = vitLocked ? "SYNCED" : "NOSYNC";
+                    v["deframer_state"] = defLocked ? "SYNCED" : "NOSYNC";
                     v["nadir_decoder"] = true;
                     return v;
                 }
@@ -1104,6 +1109,7 @@ namespace satdump
                 const bool shift_framed = d_oqpsk_shift && d_shift_selected;
                 std::shared_ptr<deframing::BPSK_CCSDS_Deframer> active_deframer = shift_framed ? deframer_shift : deframer;
                 const bool any_viterbi_lock = viterbi_lock != 0 || (d_oqpsk_shift && viterbi_shift_lock != 0);
+                const bool nadir_locked = d_nadir_decoder && nadir_engine && nadir_engine->frameLocked();
                 float &ber = shift_framed ? viterbi_shift_ber : viterbi_ber;
 
                 float avail_x = ImGui::GetContentRegionAvail().x;
@@ -1179,7 +1185,14 @@ namespace satdump
 
                         ImGui::SameLine();
 
-                        if (!any_viterbi_lock)
+                        if (d_nadir_decoder)
+                        {
+                            if (!nadir_locked)
+                                ImGui::TextColored(style::theme.red, "NOSYNC");
+                            else
+                                ImGui::TextColored(style::theme.green, "SYNCED");
+                        }
+                        else if (!any_viterbi_lock)
                         {
                             ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "NOSYNC");
                         }
@@ -1203,22 +1216,47 @@ namespace satdump
                         ImGui::Button("Reed-Solomon", {col_w, 20 * ui_scale});
                         {
                             ImGui::Text("RS    : ");
-                            for (int i = 0; i < d_rs_interleaving_depth; i++)
+                            if (d_nadir_decoder)
                             {
-                                ImGui::SameLine();
-
-                                if (!any_viterbi_lock || active_deframer->getState() == active_deframer->STATE_NOSYNC)
+                                const auto& st = nadir_engine->stats();
+                                for (int i = 0; i < d_rs_interleaving_depth; i++)
                                 {
-                                    ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%i ", i);
-                                }
-                                else
-                                {
-                                    if (errors[i] == -1)
-                                        ImGui::TextColored(style::theme.red, "%i ", i);
-                                    else if (errors[i] > 0)
-                                        ImGui::TextColored(style::theme.orange, "%i ", i);
+                                    ImGui::SameLine();
+                                    if (!nadir_locked)
+                                    {
+                                        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%i ", i);
+                                    }
                                     else
-                                        ImGui::TextColored(style::theme.green, "%i ", i);
+                                    {
+                                        const int e = i < static_cast<int>(st.lastRsWords.size()) ? st.lastRsWords[i] : -1;
+                                        if (e < 0)
+                                            ImGui::TextColored(style::theme.red, "%i ", i);
+                                        else if (e > 0)
+                                            ImGui::TextColored(style::theme.orange, "%i ", i);
+                                        else
+                                            ImGui::TextColored(style::theme.green, "%i ", i);
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                for (int i = 0; i < d_rs_interleaving_depth; i++)
+                                {
+                                    ImGui::SameLine();
+
+                                    if (!any_viterbi_lock || active_deframer->getState() == active_deframer->STATE_NOSYNC)
+                                    {
+                                        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%i ", i);
+                                    }
+                                    else
+                                    {
+                                        if (errors[i] == -1)
+                                            ImGui::TextColored(style::theme.red, "%i ", i);
+                                        else if (errors[i] > 0)
+                                            ImGui::TextColored(style::theme.orange, "%i ", i);
+                                        else
+                                            ImGui::TextColored(style::theme.green, "%i ", i);
+                                    }
                                 }
                             }
                         }

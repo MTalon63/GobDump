@@ -221,6 +221,14 @@ namespace satdump
                 }
                 BaseDemodModule::initb();
 
+                if (d_nadir_engine && !is_bpsk)
+                {
+                    // QpskDemod normalises mean |Re| = 1 (symbol magnitude sqrt(2)); the stock chain's
+                    // AGC gives magnitude 1, which is what the constellation viewer's fixed scale assumes.
+                    constellation.d_hscale *= 0.70710678f;
+                    constellation.d_vscale *= 0.70710678f;
+                }
+
                 if (d_nadir_engine)
                 {
                     const float fs = float(d_samplerate);

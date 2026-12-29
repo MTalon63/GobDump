@@ -48,6 +48,7 @@
 // are not implemented here.
 
 
+#include <array>
 #include <cstddef>
 #include <complex>
 #include <chrono>
@@ -174,6 +175,15 @@ public:
     void reset() { resetStream(); }
     int tracebackDepth() const { return traceback_; }
 
+    // Re-encode BER: every 8th decoded pair is put back through the K=7 encoder and its two coded
+    // symbols compared with the received soft symbols (erased punctured slots skipped).
+    float ber() const { return ber_; }
+    bool locked() const { return viterbiLocked_; }
+    void setBerParams(float threshold, int outsyncAfter) {
+        if (threshold > 0.0f) berThreshold_ = threshold;
+        outsyncAfter_ = outsyncAfter > 0 ? outsyncAfter : 1;
+    }
+
 private:
     template<class Soft>
     std::vector<uint8_t> decodePairs(const Soft *softBits, std::size_t count, bool resetAfter);
@@ -184,6 +194,29 @@ private:
     alignas(16) std::int16_t metric_[64] = {};   // path metrics, 64 states, kept near 0
     std::vector<std::uint64_t> decisions_;  // one 64-bit survivor decision word per pair
     std::size_t released_ = 0;              // decisions_[0 .. released_) already emitted
+    std::uint64_t decisionsBase_ = 0;       // absolute pair index of decisions_[0]
+    std::uint64_t pairPos_ = 0;             // absolute index of the next input pair
+
+    // Re-encode BER state. Received soft pairs are kept for every 8th pair in a ring sized from
+    // the worst traceback backlog (traceback_ + kTracebackBacklog pairs), so the comparison needs
+    // no history beyond it. Independent of CADU length (the Viterbi stream is continuous).
+    static constexpr std::size_t kTracebackBacklog = 32768;
+    static std::size_t berRingSizeFor(int traceback) {
+        const std::size_t need = (static_cast<std::size_t>(traceback) + kTracebackBacklog + 64) / 8 + 1;
+        std::size_t n = 1;
+        while (n < need) n <<= 1;
+        return n;
+    }
+    std::size_t berRingMask_ = 0;           // berRingSizeFor(traceback_) - 1
+    std::vector<std::int8_t> berRing_;      // two entries per sampled pair
+    int encReg_ = 0;                        // encoder register re-encoding the emitted bits
+    bool blockDecode_ = false;              // decodeBlockWithPrior: leave the live BER state alone
+    float ber_ = 0.5f;
+    bool berInit_ = false;
+    bool viterbiLocked_ = false;
+    float berThreshold_ = 0.28f;
+    int outsyncAfter_ = 10, goodTests_ = 0, badTests_ = 0;
+    std::uint32_t berErr_ = 0, berTotal_ = 0;
 };
 
 // One CADU as the specification defines it.
@@ -192,6 +225,7 @@ struct Cadu {
     bool syncFound = false;         // the 0x1ACFFC1D marker was present at the expected offset
     int syncOffsetBits = -1;        // where the marker was found, for diagnosis
     bool rsOk = false;              // Reed-Solomon syndrome check passed (after correction)
+    std::array<std::int8_t, kRsInterleaveDepth> rsWords{};  // per interleave: -1 failed, 0 clean, >0 corrected
     bool flywheel = false;
     bool polarityCorrected = false; // read complemented; turned back on the VCDU version field          // taken at the expected position although the marker was damaged
     int asmBitErrors = 0;           // bits of the 32-bit marker that differed (after polarity)
@@ -217,6 +251,8 @@ struct DecodeStats {
     std::size_t rescueOk = 0;          // of those, how many it recovered
     std::size_t syncLosses = 0;        // times the frame lock was given up and search restarted
     bool polarityInverted = false;  // which polarity produced the sync
+    bool lastRsOk = false;          // Reed-Solomon verdict on the most recent CADU
+    std::array<std::int8_t, kRsInterleaveDepth> lastRsWords{};  // per interleave: -1 failed, 0 clean, >0 corrected
     double frameSyncRate = 0.0;     // cadusWithSync / cadusAssembled
     std::vector<uint8_t> vcidHistogram;   // 64 entries
 };
@@ -249,6 +285,10 @@ public:
     void setPairSlipEnabled(bool enabled) { pairSlipEnabled_ = enabled; }
     // The frame synchroniser holds lock (marker or Reed-Solomon confirmed recently).
     bool frameLocked() const { return locked_; }
+    // Re-encode BER of the Viterbi decoder and its BER-threshold lock state.
+    float viterbiBer() const { return viterbi_.ber(); }
+    bool viterbiLocked() const { return viterbi_.locked(); }
+    void setViterbiBerParams(float threshold, int outsyncAfter) { viterbi_.setBerParams(threshold, outsyncAfter); }
     void setRescueEnabled(bool on) { rescueEnabled_ = on; }
     // Share of wall-clock time the soft-decision rescue may use (default 0.5, so a live receiver on
     // its own thread keeps up with the stream); 0 or less removes the limit, for offline decoding.
@@ -296,6 +336,7 @@ private:
         int asmErrors = 0;
         std::vector<uint8_t> plain;    // derandomised, Reed-Solomon applied when it could correct
         int rsFixed = -1;              // bytes Reed-Solomon corrected, negative when it could not
+        std::array<std::int8_t, kRsInterleaveDepth> rsWords{};  // per interleave: -1 failed, 0 clean, >0 corrected
         bool rescueAttempted = false, rescued = false;
         std::vector<uint8_t> better;   // the rescued frame
     };
@@ -416,6 +457,9 @@ public:
     const DecodeStats& stats() const { return dec_.stats(); }
     int hypothesis() const { return hypothesis_; }
     bool frameLocked() const { return dec_.frameLocked(); }
+    float viterbiBer() const { return dec_.viterbiBer(); }
+    bool viterbiLocked() const { return dec_.viterbiLocked(); }
+    void setViterbiBerParams(float threshold, int outsyncAfter) { dec_.setViterbiBerParams(threshold, outsyncAfter); }
     // A mapping confirmed by Reed-Solomon is held through gaps of up to kHoldSymbols (about 80 ms
     // at 3 Mbaud), so a fade does not throw away a validated mapping.
     bool mappingHeld() const { return everLocked_ && symbolsSinceGood_ <= kHoldSymbols; }
@@ -502,7 +546,8 @@ bool rsSyndromesZero(const std::vector<uint8_t>& cadu, int interleaveDepth);
 // byte errors each) and returns the number of bytes changed, 0 for an intact CADU, or -1 when any
 // codeword is beyond the code -- in which case the CADU is left exactly as it was. The result is
 // re-checked with rsSyndromesZero before it is accepted.
-int rsCorrect(std::vector<uint8_t>& cadu, int interleaveDepth, bool dualBasis = true);
+int rsCorrect(std::vector<uint8_t>& cadu, int interleaveDepth, bool dualBasis = true,
+              std::int8_t* wordResult = nullptr);  // wordResult[interleaveDepth]: -1 failed, 0 clean, >0 corrected
 // Extend the set of validated conventional-basis codewords using posterior bit LLRs.
 // The posteriors describe the transmitted (randomised) payload, with positive meaning 1.
 unsigned rsRecoverConventional(std::vector<uint8_t>& cadu, const std::vector<float>& posterior,
@@ -733,7 +778,9 @@ const std::vector<uint8_t>& BpskLinkDecoder::randomiserBits() {
 // ---------------------------------------------------------------------------------------------
 
 ViterbiDecoder::ViterbiDecoder(int tracebackDepth)
-    : traceback_(std::max(5 * kConvolutionK, tracebackDepth)) {
+    : traceback_(std::max(5 * kConvolutionK, tracebackDepth)),
+      berRingMask_(berRingSizeFor(traceback_) - 1),
+      berRing_(2 * berRingSizeFor(traceback_), 0) {
     resetStream();
 }
 
@@ -741,6 +788,14 @@ void ViterbiDecoder::resetStream() {
     std::fill(std::begin(metric_), std::end(metric_), std::int16_t{0});
     decisions_.clear();
     released_ = 0;
+    decisionsBase_ = 0;
+    pairPos_ = 0;
+    encReg_ = 0;
+    ber_ = 0.5f;
+    berInit_ = false;
+    viterbiLocked_ = false;
+    goodTests_ = badTests_ = 0;
+    berErr_ = berTotal_ = 0;
 }
 
 std::vector<uint8_t> ViterbiDecoder::encode(const std::vector<uint8_t>& bits) {
@@ -952,19 +1007,56 @@ void ViterbiDecoder::traceback(std::size_t keep, std::vector<uint8_t>& out) {
     const std::size_t total = decisions_.size();
     if (total <= released_ + keep) return;
     const std::size_t emitEnd = total - keep;          // emit steps [released_, emitEnd)
+    const std::size_t emitStart = released_;
     int state = 0;
     for (int s = 1; s < 64; ++s)
         if (metric_[s] > metric_[state]) state = s;
     const std::size_t first = out.size();
-    out.resize(first + (emitEnd - released_));
-    for (std::size_t t = total; t-- > released_;) {
-        if (t < emitEnd) out[first + (t - released_)] = static_cast<std::uint8_t>(state & 1);
+    out.resize(first + (emitEnd - emitStart));
+    for (std::size_t t = total; t-- > emitStart;) {
+        if (t < emitEnd) out[first + (t - emitStart)] = static_cast<std::uint8_t>(state & 1);
         const int oldest = static_cast<int>((decisions_[t] >> state) & 1u);
         state = (state >> 1) | (oldest << 5);
     }
     released_ = emitEnd;
+
+    // Re-encode the emitted bits in order and compare against the received soft pairs kept in the
+    // ring (sampled 1-in-8). The encoder state is continuous across traceback calls.
+    if (!blockDecode_ && emitEnd > emitStart) {
+        const std::uint8_t* bits = out.data() + first;
+        const std::uint64_t base = decisionsBase_;
+        const auto& outTbl = outputTable().out;
+        for (std::size_t k = emitStart; k < emitEnd; ++k) {
+            encReg_ = ((encReg_ << 1) | bits[k - emitStart]) & kRegisterMask;
+            const std::uint64_t abs = base + k;
+            if ((abs & 7) == 0) {
+                const std::size_t slot = static_cast<std::size_t>((abs >> 3) & berRingMask_) * 2;
+                const std::int8_t s0 = berRing_[slot], s1 = berRing_[slot + 1];
+                const std::uint8_t o = outTbl[encReg_];
+                if (s0 != 0) { ++berTotal_; berErr_ += static_cast<std::uint32_t>(((s0 < 0) ? 1 : 0) != (o & 1)); }
+                if (s1 != 0) { ++berTotal_; berErr_ += static_cast<std::uint32_t>(((s1 < 0) ? 1 : 0) != ((o >> 1) & 1)); }
+            }
+        }
+        if (berTotal_ >= 64) {
+            // Same 5x re-encode scale the SatDump Viterbi uses, so viterbi_ber_thresold keeps
+            // its meaning (noise sits near 0.6, a locked stream well below 0.28).
+            const float blockBer = 5.0f * static_cast<float>(berErr_) / static_cast<float>(berTotal_);
+            if (!berInit_) { ber_ = blockBer; berInit_ = true; }
+            else ber_ = ber_ * 0.8f + blockBer * 0.2f;
+            if (blockBer < berThreshold_) {
+                badTests_ = 0;
+                if (++goodTests_ >= 2) viterbiLocked_ = true;
+            } else {
+                goodTests_ = 0;
+                if (++badTests_ >= outsyncAfter_) viterbiLocked_ = false;
+            }
+            berErr_ = berTotal_ = 0;
+        }
+    }
+
     // Drop what has been emitted once it is a sizeable prefix, so memory stays bounded.
     if (released_ > 65536) {
+        decisionsBase_ += released_;
         decisions_.erase(decisions_.begin(), decisions_.begin() + static_cast<std::ptrdiff_t>(released_));
         released_ = 0;
     }
@@ -986,12 +1078,23 @@ std::vector<uint8_t> ViterbiDecoder::decodePairs(const Soft *softBits, std::size
     const std::size_t pairs = count / 2;
     out.reserve(pairs + static_cast<std::size_t>(traceback_));
     for (std::size_t i = 0; i < pairs; ++i) {
-        if constexpr (std::is_same_v<Soft, float>)
-            step(softToSigned(softBits[2 * i]), softToSigned(softBits[2 * i + 1]));
-        else
-            step(softBits[2 * i], softBits[2 * i + 1]);
+        int s0, s1;
+        if constexpr (std::is_same_v<Soft, float>) {
+            s0 = softToSigned(softBits[2 * i]);
+            s1 = softToSigned(softBits[2 * i + 1]);
+        } else {
+            s0 = softBits[2 * i];
+            s1 = softBits[2 * i + 1];
+        }
+        const std::uint64_t abs = pairPos_++;
+        if ((abs & 7) == 0) {
+            const std::size_t slot = static_cast<std::size_t>((abs >> 3) & berRingMask_) * 2;
+            berRing_[slot] = static_cast<std::int8_t>(s0);
+            berRing_[slot + 1] = static_cast<std::int8_t>(s1);
+        }
+        step(s0, s1);
         // Bound the decision store inside very long blocks too.
-        if (decisions_.size() - released_ > static_cast<std::size_t>(traceback_) + 32768)
+        if (decisions_.size() - released_ > static_cast<std::size_t>(traceback_) + kTracebackBacklog)
             traceback(static_cast<std::size_t>(traceback_), out);
     }
     if (resetAfter) {
@@ -1005,6 +1108,13 @@ std::vector<uint8_t> ViterbiDecoder::decodePairs(const Soft *softBits, std::size
 
 std::vector<uint8_t> ViterbiDecoder::decodeBlockWithPrior(const std::int8_t* soft, std::size_t pairs,
                                                           const std::int8_t* prior, int bonus) {
+    // resetStream() below wipes the live BER/lock state; keep it out of this one-off decode.
+    const float sBer = ber_;
+    const bool sLock = viterbiLocked_;
+    const int sGood = goodTests_, sBad = badTests_;
+    const std::uint64_t sPair = pairPos_, sBase = decisionsBase_;
+    const int sEnc = encReg_;
+    blockDecode_ = true;
     resetStream();
     std::vector<uint8_t> out;
     out.reserve(pairs);
@@ -1015,6 +1125,15 @@ std::vector<uint8_t> ViterbiDecoder::decodeBlockWithPrior(const std::int8_t* sof
     }
     traceback(0, out);
     resetStream();
+    blockDecode_ = false;
+    ber_ = sBer;
+    viterbiLocked_ = sLock;
+    goodTests_ = sGood;
+    badTests_ = sBad;
+    pairPos_ = sPair;
+    decisionsBase_ = sBase;
+    encReg_ = sEnc;
+    berErr_ = berTotal_ = 0;
     return out;
 }
 
@@ -1344,11 +1463,12 @@ int rsCorrectCodewordErasures(std::array<std::uint8_t, kRsN>& c, const std::vect
 
 }  // namespace
 
-int rsCorrect(std::vector<uint8_t>& cadu, int interleaveDepth, bool dualBasis) {
+int rsCorrect(std::vector<uint8_t>& cadu, int interleaveDepth, bool dualBasis, std::int8_t* wordResult) {
     if (interleaveDepth <= 0 || cadu.size() < 4 + static_cast<std::size_t>(kRsN) * static_cast<std::size_t>(interleaveDepth))
         return -1;
     std::vector<uint8_t> work = cadu;
     int corrected = 0;
+    bool ok = true;
     for (int pos = 0; pos < interleaveDepth; ++pos) {
         std::array<std::uint8_t, kRsN> code{};
         for (int ii = 0; ii < kRsN; ++ii) {
@@ -1356,16 +1476,22 @@ int rsCorrect(std::vector<uint8_t>& cadu, int interleaveDepth, bool dualBasis) {
             code[static_cast<std::size_t>(ii)] = dualBasis ? kFromDualBasis[value] : value;
         }
         const int n = rsCorrectCodeword(code);
-        if (n < 0) return -1;
+        if (wordResult != nullptr) wordResult[pos] = static_cast<std::int8_t>(n < 0 ? -1 : n);
+        if (n < 0) { ok = false; continue; }
         if (n == 0) continue;
         std::array<std::uint8_t, kRsParity> syndromes{};
-        if (!rsSyndromes(code, syndromes)) return -1;
+        if (!rsSyndromes(code, syndromes)) {
+            if (wordResult != nullptr) wordResult[pos] = -1;
+            ok = false;
+            continue;
+        }
         corrected += n;
         for (int ii = 0; ii < kRsN; ++ii) {
             const auto value = code[static_cast<std::size_t>(ii)];
             work[4 + static_cast<std::size_t>(ii * interleaveDepth + pos)] = dualBasis ? kToDualBasis[value] : value;
         }
     }
+    if (!ok) return -1;
     cadu = std::move(work);
     return corrected;
 }
@@ -1743,7 +1869,7 @@ BpskLinkDecoder::FrameBody BpskLinkDecoder::hardDecode(std::size_t bitOffset, bo
     // Reed-Solomon correction before anything is read out of the frame, so the header fields come
     // from the corrected bytes. rsCorrect leaves a frame it cannot correct untouched, and that frame
     // then fails the check in assembleAt exactly as before.
-    f.rsFixed = rsCorrect(plain, kRsInterleaveDepth);
+    f.rsFixed = rsCorrect(plain, kRsInterleaveDepth, true, f.rsWords.data());
     return f;
 }
 
@@ -1835,6 +1961,7 @@ void BpskLinkDecoder::assembleAt(std::size_t bitOffset, bool inverted, int asmEr
     if (!ahead) body = hardDecode(bitOffset, inverted, asmErrors);
     std::vector<std::uint8_t> plain = std::move(body.plain);
     int rsFixed = body.rsFixed;
+    bool wasRescued = false;
     if (rsFixed < 0 && rescueEnabled_) {
         ++stats_.rescueTried;
         using Clock = std::chrono::steady_clock;
@@ -1873,10 +2000,14 @@ void BpskLinkDecoder::assembleAt(std::size_t bitOffset, bool inverted, int asmEr
             for (std::size_t i = 4; i < better.size(); ++i) diff += better[i] != plain[i];
             plain = std::move(better);
             rsFixed = diff;
+            wasRescued = true;
             ++stats_.rescueOk;
         }
     }
     cadu.rsCorrectedBytes = rsFixed > 0 ? rsFixed : 0;
+    cadu.rsWords = body.rsWords;
+    if (wasRescued)
+        for (auto& w : cadu.rsWords) w = 1;   // rescued frames count as corrected
 
     // The VCDU header, now read from the plaintext. Table 8.3, as offsets from the start of the
     // frame: bytes 4 and 5 are two bits of version, the eight-bit spacecraft id, and the top two
@@ -2181,6 +2312,8 @@ bool BpskLinkDecoder::rescueFrame(std::size_t bitOffset, bool inverted, int asmE
 
 void BpskLinkDecoder::acceptCadu(Cadu&& cadu) {
     ++stats_.cadusAssembled;
+    stats_.lastRsOk = cadu.rsOk;
+    stats_.lastRsWords = cadu.rsWords;
     if (cadu.syncFound) ++stats_.cadusWithSync;
     if (cadu.rsOk) ++stats_.cadusWithGoodRs;
     if (cadu.rsOk && cadu.rsCorrectedBytes > 0) {
