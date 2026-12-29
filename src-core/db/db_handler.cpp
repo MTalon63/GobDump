@@ -200,6 +200,7 @@ namespace satdump
 // - or requiring python - build the redacted copy here.
 // ---------------------------------------------------------------------------------------------
 #include "init.h"
+#include "libs/miniz/miniz.h"
 #include "nlohmann/json_utils.h"
 #include "satdump_vars.h"
 #include <algorithm>
@@ -258,7 +259,7 @@ namespace satdump
         }
     }
 
-    bool makeSupportBundle(std::string &out_dir, std::string &message, const std::string &base_dir)
+    bool makeSupportBundle(std::string &out_path, std::string &message, const std::string &base_dir)
     {
         namespace fs = std::filesystem;
 
@@ -267,13 +268,15 @@ namespace satdump
         strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", localtime(&now));
 
         const std::string bundle_root = base_dir.empty() ? user_path : base_dir;
-        out_dir = bundle_root + "/support-bundle-" + stamp;
+        const std::string bundle_name = "support-bundle-" + std::string(stamp);
+        const std::string stage_dir = bundle_root + "/." + bundle_name + ".tmp";
+        out_path = bundle_root + "/" + bundle_name + ".zip";
 
         std::error_code ec;
-        fs::create_directories(out_dir, ec);
+        fs::create_directories(stage_dir, ec);
         if (ec)
         {
-            message = "Could not create " + out_dir + " (" + ec.message() + ")";
+            message = "Could not create " + stage_dir + " (" + ec.message() + ")";
             return false;
         }
 
@@ -281,7 +284,7 @@ namespace satdump
 
         // settings.json - redact by key, or fall back to line redaction if it will not parse.
         std::string settings_src = user_path + "/settings.json";
-        std::string settings_dst = out_dir + "/settings.json";
+        std::string settings_dst = stage_dir + "/settings.json";
         if (fs::exists(settings_src, ec))
         {
             try
@@ -307,7 +310,7 @@ namespace satdump
 
         // main.db - copy, then scrub the credential rows on the copy so the original is untouched.
         std::string db_src = user_path + "/main.db";
-        std::string db_dst = out_dir + "/main.db";
+        std::string db_dst = stage_dir + "/main.db";
         if (fs::exists(db_src, ec))
         {
             ec.clear();
@@ -355,13 +358,13 @@ namespace satdump
         int written = 0;
         if (!logs.empty())
         {
-            fs::create_directories(out_dir + "/logs", ec);
+            fs::create_directories(stage_dir + "/logs", ec);
             for (auto &p : logs)
             {
                 if (written >= 3)
                     break;
                 std::ifstream in(p);
-                std::ofstream out(out_dir + "/logs/" + p.filename().string());
+                std::ofstream out(stage_dir + "/logs/" + p.filename().string());
                 std::string line;
                 while (std::getline(in, line))
                     out << redact_sensitive(line) << "\n";
@@ -370,7 +373,7 @@ namespace satdump
         }
         notes += "- logs: " + std::to_string(written) + " newest copied and redacted\n";
 
-        std::ofstream sys(out_dir + "/system.txt");
+        std::ofstream sys(stage_dir + "/system.txt");
         sys << "GobDump support bundle\n"
             << "======================\n\n"
             << "version : " << getSatDumpVersionName() << "\n"
@@ -379,6 +382,75 @@ namespace satdump
             << notes
             << "\nCredentials (EUMETSAT key/secret, Space-Track login/password) are replaced with ***.\n"
             << "Worth a last look before sharing.\n";
+        sys.close();
+
+        // Pack the staged files into one zip. Writing through miniz keeps this dependency-free
+        // across Windows, Linux and Android, and makes the bundle a single attachable file.
+        mz_zip_archive zip = {};
+        auto zip_error = [&]() -> std::string
+        {
+            const char *err = mz_zip_get_error_string(mz_zip_get_last_error(&zip));
+            return err ? std::string(err) : std::string("zip error");
+        };
+
+        if (!mz_zip_writer_init_file(&zip, out_path.c_str(), 0))
+        {
+            message = "Could not create " + out_path + " (" + zip_error() + ")";
+            fs::remove_all(stage_dir, ec);
+            return false;
+        }
+
+        bool zip_ok = true;
+        std::string failed_entry;
+        // Pass an explicit level: miniz checks level_and_flags for WRITE_HEADER_SET_SIZE before it
+        // normalizes -1, so MZ_DEFAULT_COMPRESSION would suppress both the local sizes and the
+        // data descriptor and unzip would reject every entry.
+        auto add_file = [&](const std::string &archive_name, const std::string &source_path)
+        {
+            if (!mz_zip_writer_add_file(&zip, archive_name.c_str(), source_path.c_str(), nullptr, 0,
+                                        MZ_DEFAULT_LEVEL))
+            {
+                failed_entry = archive_name;
+                zip_ok = false;
+            }
+        };
+
+        if (fs::exists(stage_dir + "/settings.json", ec))
+            add_file("settings.json", stage_dir + "/settings.json");
+        if (fs::exists(stage_dir + "/main.db", ec))
+            add_file("main.db", stage_dir + "/main.db");
+        if (written > 0)
+        {
+            for (auto &entry : fs::directory_iterator(stage_dir + "/logs", ec))
+            {
+                const std::string name = entry.path().filename().string();
+                add_file("logs/" + name, entry.path().string());
+                if (!zip_ok)
+                    break;
+            }
+        }
+        if (zip_ok)
+            add_file("system.txt", stage_dir + "/system.txt");
+
+        if (zip_ok && !mz_zip_writer_finalize_archive(&zip))
+        {
+            failed_entry = "central directory";
+            zip_ok = false;
+        }
+        if (!mz_zip_writer_end(&zip))
+        {
+            failed_entry = "archive close";
+            zip_ok = false;
+        }
+
+        fs::remove_all(stage_dir, ec);
+        if (!zip_ok)
+        {
+            message = "Could not finish " + out_path +
+                      " (" + (failed_entry.empty() ? zip_error() : "failed adding " + failed_entry) + ")";
+            fs::remove(out_path, ec);
+            return false;
+        }
 
         message = notes;
         return true;
