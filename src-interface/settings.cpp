@@ -17,7 +17,9 @@
 #include "common/tracking/tle.h"
 #include "common/widgets/json_editor.h"
 #include "common/widgets/timed_message.h"
+#include "imgui/dialogs/widget.h"
 #include "init.h"
+#include <memory>
 
 #include "core/resources.h"
 #include "core/style.h"
@@ -51,6 +53,7 @@ namespace satdump
         bool advanced_mode = false;
 
         widgets::TimedMessage saved_message;
+        std::unique_ptr<fileutils::DirSelTh> support_bundle_dir_picker;
 
         void setup()
         {
@@ -200,17 +203,39 @@ namespace satdump
                         ImGui::TableSetColumnIndex(0);
                         ImGui::Text(_("Support Bundle"));
                         ImGui::TableSetColumnIndex(1);
-                        if (ImGui::Button(_("Export###exportSupportBundle")))
+
+                        if (support_bundle_dir_picker && support_bundle_dir_picker->is_ready())
                         {
-                            std::string bundle_path, bundle_msg;
-                            if (satdump::makeSupportBundle(bundle_path, bundle_msg))
+                            const std::string chosen_dir = support_bundle_dir_picker->result();
+                            support_bundle_dir_picker.reset();
+                            if (!chosen_dir.empty())
                             {
-                                saved_message.set_message(style::theme.green, _("Bundle written to ") + bundle_path);
-                                logger->info("Support bundle written to %s", bundle_path.c_str());
+                                std::string bundle_path, bundle_msg;
+                                if (satdump::makeSupportBundle(bundle_path, bundle_msg, chosen_dir))
+                                {
+                                    saved_message.set_message(style::theme.green, _("Bundle written to ") + bundle_path);
+                                    logger->info("Support bundle written to %s", bundle_path.c_str());
+                                }
+                                else
+                                    saved_message.set_message(style::theme.red, bundle_msg);
                             }
-                            else
-                                saved_message.set_message(style::theme.red, bundle_msg);
                         }
+
+                        if (!support_bundle_dir_picker)
+                        {
+                            if (ImGui::Button(_("Export###exportSupportBundle")))
+                            {
+                                // Pick the destination directory off the frame loop: Android's SAF
+                                // picker blocks until onActivityResult() returns, and desktop file
+                                // dialogs can take as long as the user does.
+                                support_bundle_dir_picker = std::make_unique<fileutils::DirSelTh>(user_path);
+                            }
+                        }
+                        else
+                        {
+                            ImGui::TextDisabled(_("Choose a folder..."));
+                        }
+
                         ImGui::SameLine(0.0f, 10.0f * ui_scale);
                         ImGui::TextDisabled(_("Credentials are redacted"));
 

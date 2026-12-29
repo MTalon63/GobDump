@@ -68,6 +68,7 @@ namespace satdump
     // replaced by "***", so the result can be attached to a bug report. GobDump keeps the EUMETSAT
     // key/secret and the Space-Track login in these files in plain text, and a full main.db has
     // already travelled inside a bug report once. out_dir receives the created directory and
-    // message a one-line summary or the error; returns false on failure.
-    SATDUMP_DLL bool makeSupportBundle(std::string &out_dir, std::string &message);
+    // message a one-line summary or the error; returns false on failure. base_dir chooses where
+    // that directory is created; empty keeps the legacy user_path location.
+    SATDUMP_DLL bool makeSupportBundle(std::string &out_dir, std::string &message, const std::string &base_dir = "");
 } // namespace satdump

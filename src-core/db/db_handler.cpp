@@ -258,7 +258,7 @@ namespace satdump
         }
     }
 
-    bool makeSupportBundle(std::string &out_dir, std::string &message)
+    bool makeSupportBundle(std::string &out_dir, std::string &message, const std::string &base_dir)
     {
         namespace fs = std::filesystem;
 
@@ -266,7 +266,8 @@ namespace satdump
         time_t now = time(nullptr);
         strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", localtime(&now));
 
-        out_dir = user_path + "/support-bundle-" + stamp;
+        const std::string bundle_root = base_dir.empty() ? user_path : base_dir;
+        out_dir = bundle_root + "/support-bundle-" + stamp;
 
         std::error_code ec;
         fs::create_directories(out_dir, ec);
