@@ -121,6 +121,11 @@ namespace satdump
             }
         }
 
+        // Remember the source opened above so a later probe does not treat the same source as
+        // a newly selected one and re-open (and tear down) it unnecessarily.
+        if (sdr_select_id >= 0 && sdr_select_id < (int)sources.size())
+            sdr_opened_name = sources[sdr_select_id].name;
+
         // Load waterfall palettes
         {
             waterfall_palettes_str = "";
@@ -446,9 +451,14 @@ namespace satdump
     {
         poll_sdr_worker();
 
-        if (sdr_auto_open_pending && !source_ptr && sdr_worker_state.load() == 0)
+        // A probe can reveal a device (notably a USRP on Android after its USB permission is
+        // granted) while another source, usually the File Source, is still open. Replacing the
+        // open source has to happen here too; requiring an empty source_ptr left the new device
+        // selected but unopened until the user switched sources by hand.
+        if (sdr_auto_open_pending && sdr_worker_state.load() == 0)
         {
             sdr_auto_open_pending = false;
+            logger->debug("Auto-opening selected SDR " + sources[sdr_select_id].name);
             start_sdr_open(sdr_select_id);
         }
 
