@@ -1,0 +1,76 @@
+diff --git a/host/lib/usrp/b200/b200_iface.cpp b/host/lib/usrp/b200/b200_iface.cpp
+index d8f0132ad..f5453ae7e 100644
+--- a/host/lib/usrp/b200/b200_iface.cpp
++++ b/host/lib/usrp/b200/b200_iface.cpp
+@@ -225,15 +225,63 @@ public:
+         }
+ 
+         ihex_reader file_reader(filestring);
++        // The FX3 bootloader accepts blocks up to 4 KB, but Intel HEX records are commonly
++        // only 16 bytes. Coalesce contiguous records so USB2 firmware download is not one
++        // control transfer per record. The bootloader's own checkAddress() rejects crossing a
++        // memory region or overflowing its 4 KB buffer, so keep each block within that limit.
++        constexpr size_t max_block_size = 4096;
++        std::vector<unsigned char> pending;
++        uint32_t pending_addr = 0;
++        auto flush_pending = [&]() -> int {
++            if (pending.empty())
++                return 0;
++            const size_t size = pending.size();
++            const int ret = fx3_control_write(FX3_FIRMWARE_LOAD,
++                uint16_t(pending_addr & 0xffff),
++                uint16_t(pending_addr >> 16),
++                pending.data(),
++                uint16_t(size),
++                0);
++            pending.clear();
++            if (ret < 0)
++                return ret;
++            return (static_cast<size_t>(ret) == size) ? 0 : -1;
++        };
+         try {
+-            file_reader.read(std::bind(&b200_iface_impl::fx3_control_write,
+-                this,
+-                FX3_FIRMWARE_LOAD,
+-                std::placeholders::_1,
+-                std::placeholders::_2,
+-                std::placeholders::_3,
+-                std::placeholders::_4,
+-                0));
++            file_reader.read([&](uint16_t lower,
++                                 uint16_t upper,
++                                 unsigned char* data,
++                                 uint16_t len) -> int {
++                if (len == 0) {
++                    const int ret = flush_pending();
++                    if (ret < 0)
++                        return ret;
++                    // Type 05 (start linear address) is sent as a zero-length write to the
++                    // entry point, matching the original per-record behavior.
++                    return fx3_control_write(FX3_FIRMWARE_LOAD,
++                        lower,
++                        upper,
++                        data,
++                        0,
++                        0);
++                }
++
++                const uint32_t addr = (static_cast<uint32_t>(upper) << 16) | lower;
++                if (pending.empty()) {
++                    pending_addr = addr;
++                } else if (addr != pending_addr + pending.size()
++                           || pending.size() + len > max_block_size) {
++                    const int ret = flush_pending();
++                    if (ret < 0)
++                        return ret;
++                    pending_addr = addr;
++                }
++                pending.insert(pending.end(), data, data + len);
++                return 0;
++            });
++            const int ret = flush_pending();
++            if (ret < 0)
++                throw uhd::io_error(str(boost::format("firmware block write failed (%d)") % ret));
+         } catch (const uhd::io_error& e) {
+             throw uhd::io_error(
+                 str(boost::format("Could not load firmware: \n%s") % e.what()));

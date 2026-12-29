@@ -191,6 +191,7 @@ if [ "$(git -C uhd rev-parse HEAD)" != "$UHD_OC_COMMIT" ]; then
 fi
 PATCH_DIR="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )/../patches" &> /dev/null && pwd )"
 git -C uhd apply --ignore-whitespace -p1 "$PATCH_DIR/uhd-4.10-b200-hotplug.patch"
+git -C uhd apply --ignore-whitespace -p1 "$PATCH_DIR/uhd-b200-fast-firmware-load.patch"
 cd uhd/host
 sed -i '' 's/ appropriately or"/");/g' lib/utils/paths.cpp                          #Disable non-applicable help
 sed -i '' '/follow the below instructions to download/{N;d;}' lib/utils/paths.cpp

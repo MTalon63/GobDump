@@ -10,7 +10,10 @@ REPO_DIR="$( cd -- "$SCRIPT_DIR/.." && pwd )"
 # same thing everywhere; upstream UHD caps the AD9361 well below this.
 UHD_REPO="https://github.com/MothMaux/uhd-oc"
 UHD_COMMIT="83d6440eaefbc5546057e0af57b30cc9be778ae6"
-PATCH_FILE="$REPO_DIR/patches/uhd-4.10-b200-hotplug.patch"
+UHD_PATCHES=(
+    "$REPO_DIR/patches/uhd-4.10-b200-hotplug.patch"
+    "$REPO_DIR/patches/uhd-b200-fast-firmware-load.patch"
+)
 working_dir="$REPO_DIR/deps-temp"
 output_dir="$REPO_DIR/deps"
 
@@ -110,12 +113,16 @@ fi
 
 if [ "${GOBDUMP_UHD_NO_PATCH:-0}" = "1" ]; then
     echo "GOBDUMP_UHD_NO_PATCH=1: building vanilla UHD, unplug safety is at your own risk"
-elif git -C uhd apply --check --ignore-whitespace -p1 "$PATCH_FILE" 2> /dev/null; then
-    echo "Applying GobDump UHD hotplug patch..."
-    git -C uhd apply --ignore-whitespace -p1 "$PATCH_FILE"
-elif ! git -C uhd apply --reverse --check --ignore-whitespace -p1 "$PATCH_FILE" 2> /dev/null; then
-    echo "error: cannot apply $PATCH_FILE" >&2
-    exit 1
+else
+    for patch in "${UHD_PATCHES[@]}"; do
+        if git -C uhd apply --check --ignore-whitespace -p1 "$patch" 2> /dev/null; then
+            echo "Applying GobDump UHD patch $(basename "$patch")..."
+            git -C uhd apply --ignore-whitespace -p1 "$patch"
+        elif ! git -C uhd apply --reverse --check --ignore-whitespace -p1 "$patch" 2> /dev/null; then
+            echo "error: cannot apply $patch" >&2
+            exit 1
+        fi
+    done
 fi
 
 cmake -S uhd/host -B uhd/host/build -G Ninja \

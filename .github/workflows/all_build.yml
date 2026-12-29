@@ -390,7 +390,7 @@ jobs:
               uses: actions/cache@v4
               with:
                 path: deps
-                key: linux-uhd-410-${{ github.job }}-${{ hashFiles('patches/uhd-4.10-b200-hotplug.patch', 'linux/build_deps.sh', 'deps-versions.env') }}
+                key: linux-uhd-410-${{ github.job }}-${{ hashFiles('patches/uhd-4.10-b200-hotplug.patch', 'patches/uhd-b200-fast-firmware-load.patch', 'linux/build_deps.sh', 'deps-versions.env') }}
 
             - name: Build patched UHD
               run: bash ./linux/build_deps.sh
@@ -545,7 +545,7 @@ jobs:
               uses: actions/cache@v4
               with:
                 path: deps
-                key: linux-uhd-410-${{ github.job }}-${{ hashFiles('patches/uhd-4.10-b200-hotplug.patch', 'linux/build_deps.sh', 'deps-versions.env') }}
+                key: linux-uhd-410-${{ github.job }}-${{ hashFiles('patches/uhd-4.10-b200-hotplug.patch', 'patches/uhd-b200-fast-firmware-load.patch', 'linux/build_deps.sh', 'deps-versions.env') }}
 
             - name: Build patched UHD
               run: bash ./linux/build_deps.sh
@@ -624,7 +624,7 @@ jobs:
               uses: actions/cache@v4
               with:
                 path: deps
-                key: linux-uhd-410-${{ github.job }}-${{ hashFiles('patches/uhd-4.10-b200-hotplug.patch', 'linux/build_deps.sh', 'deps-versions.env') }}
+                key: linux-uhd-410-${{ github.job }}-${{ hashFiles('patches/uhd-4.10-b200-hotplug.patch', 'patches/uhd-b200-fast-firmware-load.patch', 'linux/build_deps.sh', 'deps-versions.env') }}
 
             - name: Build patched UHD
               run: bash ./linux/build_deps.sh

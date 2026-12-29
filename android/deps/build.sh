@@ -391,10 +391,11 @@ else
             && git -C uhd-oc checkout -q "$UHD_OC_COMMIT" \
             || echo "WARNING: could not check out uhd-oc $UHD_OC_COMMIT, building the branch head instead"
     fi
-    # Two patches: the bionic fixes (wordexp/gethostid/Boost::system) and the B200 hotplug set,
-    # which applies to 4.9 as well - without it an unplugged board takes the process down.
+    # Three patches: the bionic fixes (wordexp/gethostid/Boost::system), the B200 hotplug set,
+    # and coalesced FX3 firmware loading.
     git -C uhd-oc apply --ignore-whitespace -p1 "$PATCH_DIR/uhd-android-4.9.patch"
     git -C uhd-oc apply --ignore-whitespace -p1 "$PATCH_DIR/uhd-4.10-b200-hotplug.patch"
+    git -C uhd-oc apply --ignore-whitespace -p1 "$PATCH_DIR/uhd-b200-fast-firmware-load.patch"
     UHD_OC_DIR=uhd-oc
     REMOVE_UHD_OC=1
 fi
