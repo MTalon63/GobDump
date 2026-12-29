@@ -35,8 +35,8 @@
                 "parameters": {
                     "constellation": "qpsk",
                     "symbolrate": 2333333,
-                    "rrc_alpha": 0.5,
-                    "pll_bw": 0.003,
+                    "rrc_alpha": 0.6,
+                    "pll_bw": 0.00015,
                     "demod_engine": "nadir"
                 }
             },
