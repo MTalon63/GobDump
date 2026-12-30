@@ -3,6 +3,7 @@
 #include "core/plugin.h"
 #include "i18n.h"
 #include "imgui/imgui.h"
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <string>
@@ -121,7 +122,12 @@ namespace satdump
 
         void render()
         {
-            if (ImGui::BeginChild("SettingsChild", {ImGui::GetContentRegionAvail().x, 600 * ui_scale}, 0, ImGuiWindowFlags_AlwaysVerticalScrollbar))
+            // Keep the scrolling child inside the visible display; a fixed 600 * ui_scale height
+            // can exceed small/high-DPI screens and make the lower settings unreachable.
+            const float max_child_h = ImGui::GetIO().DisplaySize.y - 160.0f * ui_scale;
+            const float child_h = std::max(120.0f * ui_scale,
+                                           std::min(600.0f * ui_scale, max_child_h));
+            if (ImGui::BeginChild("SettingsChild", {ImGui::GetContentRegionAvail().x, child_h}, 0, ImGuiWindowFlags_AlwaysVerticalScrollbar))
             {
                 ImGui::SeparatorText(_("Core Settings"));
                 if (ImGui::CollapsingHeader(_("User Interface")))

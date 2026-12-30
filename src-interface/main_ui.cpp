@@ -4,6 +4,7 @@
 #include "init.h"
 #include "libs/base64/base64.h"
 #include "utils/time.h"
+#include <algorithm>
 #include <string>
 
 #include "explorer/explorer.h"
@@ -246,9 +247,15 @@ namespace satdump
             if (settings_en)
             {
                 ImGui::OpenPopup(_("Settings"));
-                ImVec2 center = ImGui::GetIO().DisplaySize * 0.5f;
-                ImGui::SetNextWindowPos({center.x, 50 * ui_scale}, ImGuiCond_Appearing, ImVec2(0.5f, 0.0f));
-                ImGui::SetNextWindowSize({750 * ui_scale, 0});
+                // Clamp the settings modal to the display so high UI scales / small screens do not
+                // push the popup width or its top edge off-screen.
+                const ImGuiIO &io = ImGui::GetIO();
+                const float popup_w = std::max(200.0f * ui_scale,
+                                               std::min(750.0f * ui_scale, io.DisplaySize.x - 20.0f * ui_scale));
+                ImVec2 center = io.DisplaySize * 0.5f;
+                ImGui::SetNextWindowPos({center.x, std::min(50.0f * ui_scale, io.DisplaySize.y * 0.1f)},
+                                        ImGuiCond_Appearing, ImVec2(0.5f, 0.0f));
+                ImGui::SetNextWindowSize({popup_w, 0});
             }
 
             if (ImGui::BeginPopupModal(_("Settings"), &settings_en, ImGuiWindowFlags_NoScrollbar))
