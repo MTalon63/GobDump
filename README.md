@@ -488,10 +488,11 @@ The APK comes out unsigned; sign it with your own key before installing
 #### USRP / Ettus hardware (all platforms)
 
 Every platform builds the same UHD: [uhd-oc](https://github.com/MothMaux/uhd-oc), a
-B210-oriented fork of UHD 4.9, with the GobDump hotplug patch applied on top. One
-driver everywhere is deliberate - the "Allow overclocking" switch below means the
-same thing on Linux, Windows, macOS and Android, and a B2xx behaves the same whichever
-of them you run.
+B210-oriented fork of UHD 4.9, with GobDump's UHD patches applied on top (B200 hotplug
+handling, coalesced FX3 firmware loading, and AD9361 filter fixes). One driver
+everywhere is deliberate - the "Allow overclocking" switch below means the same thing
+on Linux, Windows, macOS and Android, and a B2xx behaves the same whichever of them you
+run.
 
 The patch fixes a real failure: the stock library aborts the whole process when a B2xx
 is unplugged and cannot reliably reopen it afterwards (upstream issue

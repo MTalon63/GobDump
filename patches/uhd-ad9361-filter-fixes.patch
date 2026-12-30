@@ -1,0 +1,40 @@
+diff --git a/host/lib/usrp/common/ad9361_driver/ad9361_device.cpp b/host/lib/usrp/common/ad9361_driver/ad9361_device.cpp
+index 62634e951..44b27f734 100644
+--- a/host/lib/usrp/common/ad9361_driver/ad9361_device.cpp
++++ b/host/lib/usrp/common/ad9361_driver/ad9361_device.cpp
+@@ -341,8 +341,15 @@ double ad9361_device_t::_calibrate_baseband_rx_analog_filter(double req_rfbw)
+     }
+ 
+     double rxtune_clk = ((1.4 * bbbw * 2 * M_PI) / M_LN2);
+-    _rx_bbf_tunediv =
+-        std::min<uint16_t>(511, uint16_t(std::ceil(_bbpll_freq / rxtune_clk)));
++    const double tune_ratio = _bbpll_freq / rxtune_clk;
++    const double tune_floor = std::floor(tune_ratio);
++    uint16_t tunediv        = uint16_t(std::ceil(tune_ratio));
++    // Prefer keeping the next lower divider (wider filter) as long as its tuner clock is
++    // at most 10% above the nominal target; beyond that, fall back to ceil to avoid
++    // over-clocking the filter calibration loop.
++    if (tune_floor >= 1.0 && tune_ratio <= tune_floor * 1.10)
++        tunediv = uint16_t(tune_floor);
++    _rx_bbf_tunediv = std::min<uint16_t>(511, std::max<uint16_t>(1, tunediv));
+     _regs.bbftune_config = (_regs.bbftune_config & 0xFE)
+                            | ((_rx_bbf_tunediv >> 8) & 0x0001);
+ 
+@@ -1489,7 +1496,7 @@ double ad9361_device_t::_setup_rates(const double rate)
+         divfactor    = 12;
+         _tfir_factor = 2;
+         _rfir_factor = 2;
+-    } else if ((rate > 58e6) && (rate <= 70e6)) { // can be increased to 80e6, pushing ADC to 640mhz but can cause instability
++    } else if ((rate > 58e6) && (rate <= 80e6)) { // 8x chain up to 80 MSPS (ADC at 640 MHz)
+         // RX1 + RX2 enabled, 2, 1, 2, 2
+         _regs.rxfilt = B8(11001110);
+ 
+@@ -1499,7 +1506,7 @@ double ad9361_device_t::_setup_rates(const double rate)
+         divfactor    = 8;
+         _tfir_factor = 2;
+         _rfir_factor = 2;
+-    } else if ((rate > 70e6) && (rate <= 122.88e6)) {
++    } else if ((rate > 80e6) && (rate <= 122.88e6)) {
+ 
+         _regs.rxfilt = B8(11001100);
+         _regs.txfilt = B8(11001100);

@@ -13,6 +13,7 @@ UHD_COMMIT="83d6440eaefbc5546057e0af57b30cc9be778ae6"
 UHD_PATCHES=(
     "$REPO_DIR/patches/uhd-4.10-b200-hotplug.patch"
     "$REPO_DIR/patches/uhd-b200-fast-firmware-load.patch"
+    "$REPO_DIR/patches/uhd-ad9361-filter-fixes.patch"
 )
 working_dir="$REPO_DIR/deps-temp"
 output_dir="$REPO_DIR/deps"
