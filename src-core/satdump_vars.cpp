@@ -47,18 +47,14 @@ namespace satdump
     }
 #endif
 
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(_WIN32)
     std::string init_res_path()
     {
         std::string search_dir = get_search_path(RESOURCES_SEARCH_PATH);
         if (std::filesystem::exists(search_dir) && std::filesystem::is_directory(search_dir))
             return search_dir;
         else
-#ifdef _WIN32
             return get_search_path("\\");
-#else
-            return std::string(RESOURCES_PATH);
-#endif
     }
     std::string init_lib_path()
     {
@@ -66,11 +62,7 @@ namespace satdump
         if (std::filesystem::exists(search_dir) && std::filesystem::is_directory(search_dir))
             return search_dir;
         else
-#ifdef _WIN32
             return get_search_path("\\");
-#else
-            return std::string(LIBRARIES_PATH);
-#endif
     }
 #elif defined(__ANDROID__)
     std::string init_res_path() { return "./"; }
@@ -101,7 +93,12 @@ namespace satdump
         const std::string exe_dir = getExecutableDir();
         if (!exe_dir.empty())
         {
+            // Validate by contents, not existence: on case-insensitive APFS a build tree's
+            // <exe>/../Resources resolves to the source checkout's resources/ dir itself.
             const std::string candidates[] = {
+#if defined(__APPLE__)
+                ensure_slash(exe_dir + RESOURCES_SEARCH_PATH),
+#endif
                 ensure_slash(exe_dir),
                 ensure_slash(exe_dir + "/.."),
                 ensure_slash(exe_dir + "/../share/gobdump"),
@@ -120,6 +117,9 @@ namespace satdump
         if (!exe_dir.empty())
         {
             const std::string candidates[] = {
+#if defined(__APPLE__)
+                ensure_slash(exe_dir + LIBRARIES_SEARCH_PATH),
+#endif
                 ensure_slash(exe_dir),
                 ensure_slash(exe_dir + "/../lib/gobdump"),
                 ensure_slash(exe_dir + "/../lib64/gobdump"),
