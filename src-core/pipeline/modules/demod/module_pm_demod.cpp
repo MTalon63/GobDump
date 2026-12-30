@@ -214,6 +214,7 @@ namespace satdump
 
                 const int chunkMax = d_buffer_size;
                 static_assert(sizeof(complex_t) == sizeof(std::complex<float>), "complex_t layout");
+                std::vector<std::complex<float>> nadir_const;
                 while (demod_should_run())
                 {
                     const int n = agc->output_stream->read();
@@ -229,7 +230,10 @@ namespace satdump
                         std::memcpy(static_cast<void *>(nadir_iq.data()), static_cast<const void *>(agc->output_stream->readBuf + off),
                                     std::size_t(m) * sizeof(complex_t));
                         nadir_soft.clear();
-                        nadir_demod->process(nadir_iq, nadir_soft, nullptr);
+                        nadir_const.clear();
+                        nadir_demod->process(nadir_iq, nadir_soft, &nadir_const);
+                        if (!nadir_const.empty())
+                            constellation.pushComplex(reinterpret_cast<complex_t *>(nadir_const.data()), int(nadir_const.size()));
                         snr = nadir_demod->snrDb();
                         if (snr > peak_snr)
                             peak_snr = snr;

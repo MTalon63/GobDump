@@ -89,6 +89,20 @@ namespace satdump
                     deframer->SYNC_CONFIRM = parameters["asm_confirm"].get<bool>();
                     deframer_qpsk->SYNC_CONFIRM = deframer->SYNC_CONFIRM;
                 }
+                if (parameters.count("deframer_engine") > 0 && parameters["deframer_engine"].get<std::string>() == "nadir")
+                {
+                    const bool bpsk_or_nrzm_qpsk = d_constellation == dsp::BPSK || (d_constellation == dsp::QPSK && d_diff_decode);
+                    const bool supported = bpsk_or_nrzm_qpsk && d_cadu_size == 8192 && asm_sync == 0x1acffc1d;
+                    if (supported)
+                    {
+                        d_nadir_deframer = true;
+                        nadir_deframer = std::make_shared<nadirstation::polar::MeteorDeframer>();
+                        logger->info("CCSDS Simple PSK Decoder : using NadirStation soft deframer engine (8192-bit CADU)");
+                    }
+                    else
+                        logger->warn("CCSDS Simple PSK Decoder : deframer_engine \"nadir\" does not support this configuration; using the standard deframer");
+                }
+
                 if (d_rs_interleaving_depth != 0)
                     reed_solomon = std::make_shared<reedsolomon::ReedSolomon>(rstype, d_rs_fill_bytes);
 
@@ -281,7 +295,18 @@ namespace satdump
                     }
 
                     // Run deframer
-                    frames += deframer->work(bits_out, d_buffer_size, &frame_buffer[frames * d_cadu_bytes]);
+                    if (d_nadir_deframer)
+                    {
+                        nd_soft.resize(d_buffer_size);
+                        for (int i = 0; i < d_buffer_size; i++)
+                            nd_soft[i] = bits_out[i] ? 1.0f : -1.0f;
+                        std::vector<nadirstation::polar::MeteorDeframer::Frame> nf = nadir_deframer->feed(nd_soft);
+                        for (std::size_t i = 0; i < nf.size(); i++)
+                            memcpy(&frame_buffer[(frames + int(i)) * d_cadu_bytes], nf[i].bytes.data(), std::size_t(d_cadu_bytes));
+                        frames += int(nf.size());
+                    }
+                    else
+                        frames += deframer->work(bits_out, d_buffer_size, &frame_buffer[frames * d_cadu_bytes]);
 
                     for (int i = 0; i < frames; i++)
                     {
@@ -334,15 +359,24 @@ namespace satdump
             nlohmann::json CCSDSSimplePSKDecoderModule::getModuleStats()
             {
                 nlohmann::json v;
-                v["deframer_lock"] = deframer->getState() == deframer->STATE_SYNCED || deframer_qpsk->getState() == deframer_qpsk->STATE_SYNCED;
+                if (d_nadir_deframer)
+                {
+                    v["deframer_lock"] = nadir_deframer->locked();
+                    v["deframer_state"] = nadir_deframer->locked() ? "SYNCED" : "NOSYNC";
+                    v["frames"] = nadir_deframer->frames();
+                }
+                else
+                {
+                    v["deframer_lock"] = deframer->getState() == deframer->STATE_SYNCED || deframer_qpsk->getState() == deframer_qpsk->STATE_SYNCED;
+                    std::shared_ptr<deframing::BPSK_CCSDS_Deframer> def = deframer;
+                    if (d_constellation == dsp::QPSK && !d_diff_decode)       // Is we are working with non-NRZM QPSK, check what deframer to use
+                        if (deframer_qpsk->getState() > deframer->getState()) // ...and use the one that is locked
+                            def = deframer_qpsk;
+                    std::string deframer_state = def->getState() == def->STATE_NOSYNC ? "NOSYNC" : (def->getState() == def->STATE_SYNCING ? "SYNCING" : "SYNCED");
+                    v["deframer_state"] = deframer_state;
+                }
                 if (d_rs_interleaving_depth != 0)
                     v["rs_avg"] = (errors[0] + errors[1] + errors[2] + errors[3]) / 4;
-                std::shared_ptr<deframing::BPSK_CCSDS_Deframer> def = deframer;
-                if (d_constellation == dsp::QPSK && !d_diff_decode)       // Is we are working with non-NRZM QPSK, check what deframer to use
-                    if (deframer_qpsk->getState() > deframer->getState()) // ...and use the one that is locked
-                        def = deframer_qpsk;
-                std::string deframer_state = def->getState() == def->STATE_NOSYNC ? "NOSYNC" : (def->getState() == def->STATE_SYNCING ? "SYNCING" : "SYNCED");
-                v["deframer_state"] = deframer_state;
                 return v;
             }
 
@@ -385,9 +419,10 @@ namespace satdump
 
                         ImGui::SameLine();
 
-                        if (def->getState() == def->STATE_NOSYNC)
+                        const bool ndUnlocked = d_nadir_deframer ? !nadir_deframer->locked() : def->getState() == def->STATE_NOSYNC;
+                        if (ndUnlocked)
                             ImGui::TextColored(style::theme.red, "NOSYNC");
-                        else if (def->getState() == def->STATE_SYNCING)
+                        else if (!d_nadir_deframer && def->getState() == def->STATE_SYNCING)
                             ImGui::TextColored(style::theme.orange, "SYNCING");
                         else
                             ImGui::TextColored(style::theme.green, "SYNCED");
@@ -404,7 +439,7 @@ namespace satdump
                             {
                                 ImGui::SameLine();
 
-                                if (def->getState() == def->STATE_NOSYNC)
+                                if (d_nadir_deframer ? !nadir_deframer->locked() : def->getState() == def->STATE_NOSYNC)
                                 {
                                     ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%i ", i);
                                 }

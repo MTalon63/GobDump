@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/codings/deframing/bpsk_ccsds_deframer.h"
+#include "common/codings/deframing/nadir_meteor_deframer.h"
 #include "common/codings/reedsolomon/reedsolomon.h"
 #include "common/codings/viterbi/viterbi_1_2.h"
 #include "common/dsp/demod/constellation.h"
@@ -74,6 +75,9 @@ namespace satdump
 
                 std::shared_ptr<deframing::BPSK_CCSDS_Deframer> deframer;
                 std::shared_ptr<deframing::BPSK_CCSDS_Deframer> deframer_qpsk;
+                bool d_nadir_deframer = false;
+                std::shared_ptr<nadirstation::polar::MeteorDeframer> nadir_deframer;
+                std::vector<float> nd_soft;
                 std::shared_ptr<reedsolomon::ReedSolomon> reed_solomon;
 
                 int errors[10];

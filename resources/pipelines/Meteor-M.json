@@ -47,7 +47,16 @@
                 }
             },
             "cadu": {
-                "module": "meteor_hrpt_decoder"
+                "module": "ccsds_simple_psk_decoder",
+                "parameters": {
+                    "constellation": "bpsk",
+                    "cadu_size": 8192,
+                    "rs_i": 0,
+                    "rs_type": "none",
+                    "derandomize": false,
+                    "nrzm": false,
+                    "deframer_engine": "nadir"
+                }
             },
             "products": {
                 "module": "meteor_instruments"
@@ -468,8 +477,14 @@
                 }
             },
             "cadu": {
-                "module": "meteor_hrpt_decoder",
+                "module": "ccsds_simple_psk_decoder",
                 "parameters": {
+                    "constellation": "bpsk",
+                    "cadu_size": 8192,
+                    "rs_i": 0,
+                    "rs_type": "none",
+                    "derandomize": false,
+                    "nrzm": false,
                     "deframer_engine": "nadir"
                 }
             },
