@@ -29,6 +29,9 @@ namespace jpss
 
             if (packet.header.sequence_flag == 1) // Segment header
             {
+                if (packet.payload.size() < 9)
+                    return;
+
                 in_segment = true;
                 segments.push_back(VIIRS_Segment(channelSettings));
 
@@ -41,6 +44,9 @@ namespace jpss
             }
             else if (in_segment && packet.header.packet_sequence_count <= endSequenceCount) // Segment body
             {
+                if (packet.payload.size() < 24)
+                    return;
+
                 // First, get what we need out of the header
                 int detector = packet.payload[19];
                 uint32_t sync_word_pattern = packet.payload[20] << 24 | packet.payload[21] << 16 | packet.payload[22] << 8 | packet.payload[23];
@@ -49,8 +55,9 @@ namespace jpss
                 int det_offset = 88;
                 for (int det_n = 0; det_n < 6; det_n++)
                 {
-                    if (det_offset < (int)packet.payload.size())
+                    if (det_offset + 4 <= (int)packet.payload.size())
                     {
+                        int remaining = (int)packet.payload.size() - det_offset;
                         uint8_t *detector_ptr = &packet.payload[det_offset];
 
                         // Parse stuff
@@ -61,16 +68,14 @@ namespace jpss
                         // Check this detector is valid
                         if (data_payload_size <= 0)
                             continue;
-                        if (checksum_offset < 4 || checksum_offset >= (packet.payload.size() - det_offset) - 4)
+                        if (checksum_offset < 4 || checksum_offset + 8 > remaining)
                             continue;
 
                         // Parse syncword
-                        uint32_t sync_word = 0xC000FFEE;
-                        if ((packet.payload.size() - det_offset) > 8)
-                            sync_word = detector_ptr[checksum_offset + 4] << 24 |
-                                        detector_ptr[checksum_offset + 5] << 16 |
-                                        detector_ptr[checksum_offset + 6] << 8 |
-                                        detector_ptr[checksum_offset + 7];
+                        uint32_t sync_word = detector_ptr[checksum_offset + 4] << 24 |
+                                             detector_ptr[checksum_offset + 5] << 16 |
+                                             detector_ptr[checksum_offset + 6] << 8 |
+                                             detector_ptr[checksum_offset + 7];
 
                         // Slice down payload size to actual size
                         bit_slicer_detector(data_payload_size, fill_size);
